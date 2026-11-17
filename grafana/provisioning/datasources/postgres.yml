@@ -1,0 +1,16 @@
+apiVersion: 1
+
+datasources:
+  - name: pgwatch metrics (postgres)
+    uid: pgwatch-metrics            # do not change: the dashboards reference this uid
+    type: grafana-postgresql-datasource
+    url: postgres:5432
+    user: grafana_ro
+    secureJsonData:
+      password: $GRAFANA_PG_PASSWORD
+    isDefault: true
+    jsonData:
+      database: pgwatch_metrics
+      sslmode: disable              # internal Docker network
+      postgresVersion: 1700
+    editable: false

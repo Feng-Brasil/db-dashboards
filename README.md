@@ -1,0 +1,106 @@
+# Monitoramento PostgreSQL (pgwatch + Grafana)
+
+Coleta de métricas dos bancos PostgreSQL dos clientes (Amazon RDS e Aurora) e dashboards no Grafana.
+A documentação completa (métricas, dashboards, análise de queries, baseline, revisão periódica e
+implantação nos clientes) está no Notion: [Monitoramento PostgreSQL com pgwatch](https://app.notion.com/p/3fd5bcd8271880adaf8ed5b5eaa3579b).
+
+## O que sobe
+
+| Serviço | Imagem | Porta | Papel |
+| --- | --- | --- | --- |
+| `postgres` | `postgres:17` + `pg_cron` (build local) | `127.0.0.1:5432` | Bancos `pgwatch` (fontes, métricas, presets) e `pgwatch_metrics` (medições, schema `feng`) |
+| `pgwatch` | `cybertecpostgresql/pgwatch:6.0.0` | `8080` | Coletor: lê os bancos monitorados e grava no `pgwatch_metrics`. UI web para cadastrar fontes |
+| `pgwatch-init` | a mesma do `postgres` | — | Roda uma vez a cada `up`: cadastra a métrica `db_stats_aurora` e ajusta o preset `aurora` |
+| `grafana` | `grafana/grafana:13.1` | `3000` | Dashboards (17, pasta `pgwatch (postgres)`) |
+
+Todos com `restart: unless-stopped`: voltam sozinhos depois de um reboot, se o Docker subir com a máquina.
+
+## Requisitos
+
+- Linux com Docker Engine e o plugin Docker Compose.
+- Uns 10 GB de disco por banco monitorado (40 dias de retenção). Medido num cliente com ~300 tabelas: ~240 MB/dia.
+- Acesso de rede da máquina à porta 5432 dos bancos monitorados.
+- Porta 3000 liberada para quem vai abrir o Grafana (rede interna / VPN).
+
+## Subir
+
+```bash
+cp .env.example .env
+# preencher as senhas no .env (ex.: python3 -c "import secrets; print(secrets.token_urlsafe(18))")
+chmod 600 .env
+docker compose up -d --build
+docker compose logs pgwatch-init   # deve terminar com "db_stats_aurora ok"
+```
+
+Na primeira subida, o Postgres cria os bancos, as roles `pgwatch` e `grafana_ro`, o schema `feng` e o
+job mensal da baseline (`postgres/init`). O pgwatch cria as próprias tabelas de configuração e de
+métricas ao conectar.
+
+Grafana: `http://<máquina>:3000`, login com `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD`.
+Acesso anônimo e cadastro livre ficam desligados. Usuários: Administration → Users and access →
+Users → New user, com papel **Viewer** para quem só consulta.
+
+## Cadastrar um banco monitorado
+
+No banco do cliente (usuário master), conforme a seção "Implantação em clientes" da documentação:
+`pg_stat_statements` no parameter group, `CREATE EXTENSION pg_stat_statements` e a role `pgwatch`
+com `pg_monitor`.
+
+Depois, aqui, pela UI do pgwatch (`http://<máquina>:8080`, aba Sources) ou por SQL:
+
+```bash
+# editar tools/register-source.sql (nome, connstr, preset) e rodar:
+docker compose exec -T postgres psql -U pgwatch -d pgwatch < tools/register-source.sql
+```
+
+- Preset `rds` para Amazon RDS, `aurora` para Aurora PostgreSQL.
+- O nome da fonte é o que aparece no seletor `Database` do Grafana. Padrão: `cliente-ambiente`.
+- O pgwatch relê as fontes a cada 2 minutos. Os gráficos aparecem a partir da segunda coleta.
+
+Fonte acessível só por um túnel aberto na própria máquina (ex.: Teleport em `127.0.0.1:15547`):
+o container não enxerga o `127.0.0.1` da máquina. Use `host.docker.internal` na connstr e exponha o
+túnel na interface do Docker (ex.: `socat TCP-LISTEN:15547,bind=172.17.0.1,fork,reuseaddr TCP:127.0.0.1:15547`).
+É solução provisória: o certo é a máquina acessar o banco direto.
+
+## Baseline
+
+Gerada automaticamente no dia 1 de cada mês, às 00:30, pelo `pg_cron` (job `feng-baseline`). Para
+gerar um mês à mão:
+
+```bash
+docker compose exec postgres psql -U pgwatch -d pgwatch_metrics \
+  -c "SELECT feng.generate_baseline('<nome da fonte>', date '2026-11-01');"
+```
+
+O dashboard `6-baseline.json` é gerado por `tools/build_baseline_dash.py`:
+
+```bash
+python3 tools/build_baseline_dash.py grafana/dashboards/6-baseline.json
+```
+
+## Manutenção
+
+- **Dashboards:** são provisionados por arquivo e não salvam mudanças feitas na tela. Edite o JSON em
+  `grafana/dashboards/` (o Grafana relê a pasta a cada 30 s).
+- **Funções `feng`:** depois de mudar `feng/*.sql`, aplique de novo:
+  `docker compose exec -T postgres psql -U pgwatch -d pgwatch_metrics < feng/baseline.sql`
+- **Backup:** o `pgwatch_metrics` guarda o histórico das baselines (`feng.baseline`), que não dá para
+  reconstruir, e o `pgwatch` guarda as fontes cadastradas. No mínimo:
+  ```bash
+  docker compose exec postgres pg_dump -U pgwatch -Fc pgwatch > pgwatch.dump
+  docker compose exec postgres pg_dump -U pgwatch -Fc -t feng.baseline pgwatch_metrics > baseline.dump
+  ```
+- **Atualizar imagens:** trocar a tag no `docker-compose.yml` e `docker compose up -d`.
+
+## Migrar para outra máquina
+
+1. Na máquina antiga: os dois `pg_dump` acima.
+2. Na nova: clonar o repositório, copiar o `.env` e `docker compose up -d --build`.
+3. Restaurar as fontes e a baseline:
+   ```bash
+   docker compose exec -T postgres pg_restore -U pgwatch -d pgwatch --clean --if-exists < pgwatch.dump
+   docker compose exec -T postgres pg_restore -U pgwatch -d pgwatch_metrics --data-only < baseline.dump
+   docker compose restart pgwatch
+   ```
+
+As medições brutas não precisam ir: só valem por 40 dias e recomeçam na máquina nova.
