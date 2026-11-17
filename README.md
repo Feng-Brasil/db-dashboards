@@ -32,6 +32,10 @@ docker compose up -d --build
 docker compose logs pgwatch-init   # deve terminar com "db_stats_aurora ok"
 ```
 
+Se o build da imagem do Postgres travar no `apt-get` (rede lenta dentro do Docker, ex.: com VPN
+ligada), gere a imagem pela rede da máquina e suba de novo:
+`docker build --network host -t pgwatch-monitoring-postgres:17 postgres/ && docker compose up -d`.
+
 Na primeira subida, o Postgres cria os bancos, as roles `pgwatch` e `grafana_ro`, o schema `feng` e o
 job mensal da baseline (`postgres/init`). O pgwatch cria as próprias tabelas de configuração e de
 métricas ao conectar.
@@ -90,6 +94,9 @@ python3 tools/build_baseline_dash.py grafana/dashboards/6-baseline.json
   docker compose exec postgres pg_dump -U pgwatch -Fc pgwatch > pgwatch.dump
   docker compose exec postgres pg_dump -U pgwatch -Fc -t feng.baseline pgwatch_metrics > baseline.dump
   ```
+- **Conferir os painéis:** roda todas as queries dos dashboards pelo Grafana e lista os erros
+  (`EMPTY` é normal em painel sem dados; `ERR` precisa de correção):
+  `GRAFANA_URL=http://localhost:3000 GRAFANA_AUTH=admin:<senha> python3 tools/check_panels.py <fonte>`
 - **Atualizar imagens:** trocar a tag no `docker-compose.yml` e `docker compose up -d`.
 
 ## Migrar para outra máquina
