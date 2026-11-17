@@ -16,8 +16,8 @@ services:
       GRAFANA_PG_PASSWORD: ${GRAFANA_PG_PASSWORD:?set GRAFANA_PG_PASSWORD in .env}
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./postgres/init:/docker-entrypoint-initdb.d:ro
-      - ./feng:/feng:ro
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro,z
+      - ./feng:/feng:ro,z
     ports:
       # only reachable from the host itself (psql, backups)
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
@@ -59,7 +59,7 @@ services:
       PGDATABASE: pgwatch
       PGPASSWORD: ${PGWATCH_PASSWORD}
     volumes:
-      - ./pgwatch:/pgwatch:ro
+      - ./pgwatch:/pgwatch:ro,z
     entrypoint: ["bash", "-c"]
     command:
       - |
@@ -88,8 +88,8 @@ services:
       - "${GRAFANA_PORT:-3000}:3000"
     volumes:
       - grafana-data:/var/lib/grafana
-      - ./grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./grafana/dashboards:/var/lib/grafana/dashboards/postgres:ro
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro,z
+      - ./grafana/dashboards:/var/lib/grafana/dashboards/postgres:ro,z
     depends_on:
       postgres:
         condition: service_healthy
