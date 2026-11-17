@@ -51,7 +51,8 @@ services:
   # One-shot: once pgwatch has created its config schema, registers db_stats_aurora and adjusts
   # the aurora preset (pgwatch/db_stats_aurora.sql). Idempotent, runs on every `up`.
   pgwatch-init:
-    image: pgwatch-monitoring-postgres:17
+    image: postgres:17   # only needs psql
+
     environment:
       PGHOST: postgres
       PGUSER: pgwatch
