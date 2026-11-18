@@ -2,7 +2,10 @@
 -- Aurora PostgreSQL 14 does not support pg_backup_start_time(), which the default db_stats metric
 -- calls, so db_stats fails on Aurora. db_stats_aurora is the same metric without backup_duration_s,
 -- stored in the same db_stats table (storage_name), so the dashboards work unchanged.
--- The aurora preset uses db_stats_aurora instead of db_stats.
+-- The aurora preset uses db_stats_aurora instead of db_stats, and stat_activity every 60 s instead of 30 s:
+-- pgwatch sends the metrics due in each tick as one batch whose deadline is the tick (the GCD of the
+-- intervals, 30 s with stat_activity at 30). On large databases the batch with table_stats,
+-- stat_statements and index_stats took longer than 30 s and that tick was lost; with 60 s it has 60 s.
 -- Idempotent: applied by the pgwatch-init service on every `docker compose up`.
 
 INSERT INTO pgwatch.metric (name, sqls, init_sql, description, node_status, gauges, is_instance_level, storage_name)
@@ -24,3 +27,7 @@ SET sqls = EXCLUDED.sqls, init_sql = EXCLUDED.init_sql, description = EXCLUDED.d
 UPDATE pgwatch.preset
 SET metrics = (metrics - 'db_stats') || '{"db_stats_aurora": 60}'::jsonb
 WHERE name = 'aurora' AND NOT metrics ? 'db_stats_aurora';
+
+UPDATE pgwatch.preset
+SET metrics = jsonb_set(metrics, '{stat_activity}', '60')
+WHERE name = 'aurora' AND (metrics->>'stat_activity')::int < 60;

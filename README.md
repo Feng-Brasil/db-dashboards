@@ -10,7 +10,7 @@ implantação nos clientes) está no Notion: [Monitoramento PostgreSQL com pgwat
 | --- | --- | --- | --- |
 | `postgres` | `postgres:17` + `pg_cron` (build local) | `127.0.0.1:5432` | Bancos `pgwatch` (fontes, métricas, presets) e `pgwatch_metrics` (medições, schema `feng`) |
 | `pgwatch` | `cybertecpostgresql/pgwatch:6.0.0` | `8080` | Coletor: lê os bancos monitorados e grava no `pgwatch_metrics`. UI web para cadastrar fontes |
-| `pgwatch-init` | a mesma do `postgres` | — | Roda uma vez a cada `up`: cadastra a métrica `db_stats_aurora` e ajusta o preset `aurora` |
+| `pgwatch-init` | `postgres:17` (só o `psql`) | — | Roda uma vez a cada `up`: cadastra a métrica `db_stats_aurora` e ajusta o preset `aurora` (`stat_activity` a cada 60 s) |
 | `grafana` | `grafana/grafana:13.1` | `3000` | Dashboards (17, pasta `pgwatch (postgres)`) |
 
 Todos com `restart: unless-stopped`: voltam sozinhos depois de um reboot, se o Docker subir com a máquina.
@@ -57,7 +57,10 @@ Depois, aqui, pela UI do pgwatch (`http://<máquina>:8080`, aba Sources) ou por 
 docker compose exec -T postgres psql -U pgwatch -d pgwatch < tools/register-source.sql
 ```
 
-- Preset `rds` para Amazon RDS, `aurora` para Aurora PostgreSQL.
+- Preset `rds` para Amazon RDS, `aurora` para Aurora PostgreSQL. No `aurora`, o `stat_activity` roda a
+  cada 60 s em vez de 30 s: o pgwatch manda as métricas de cada ciclo num lote só, com prazo igual ao
+  ciclo (o menor divisor comum dos intervalos), e em banco grande o lote passava de 30 s e a coleta
+  daquele ciclo se perdia (`timeout: context deadline exceeded` no log).
 - O nome da fonte é o que aparece no seletor `Database` do Grafana. Padrão: `cliente-ambiente`.
 - O pgwatch relê as fontes a cada 2 minutos. Os gráficos aparecem a partir da segunda coleta.
 
