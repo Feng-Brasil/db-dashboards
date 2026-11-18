@@ -61,10 +61,25 @@ docker compose exec -T postgres psql -U pgwatch -d pgwatch < tools/register-sour
 - O nome da fonte é o que aparece no seletor `Database` do Grafana. Padrão: `cliente-ambiente`.
 - O pgwatch relê as fontes a cada 2 minutos. Os gráficos aparecem a partir da segunda coleta.
 
-Fonte acessível só por um túnel aberto na própria máquina (ex.: Teleport em `127.0.0.1:15547`):
-o container não enxerga o `127.0.0.1` da máquina. Use `host.docker.internal` na connstr e exponha o
-túnel na interface do Docker (ex.: `socat TCP-LISTEN:15547,bind=172.17.0.1,fork,reuseaddr TCP:127.0.0.1:15547`).
-É solução provisória: o certo é a máquina acessar o banco direto.
+### Fontes via túnel (Teleport)
+
+Enquanto a máquina não acessa os bancos direto, as fontes passam por túneis do Teleport
+(`tsh proxy db --tunnel --port=<porta> ...`), que só escutam em `127.0.0.1`, e o container não
+enxerga o `127.0.0.1` da máquina. O `tools/tunnels.sh` repassa cada porta para a interface do Docker
+(socat), e a connstr da fonte usa `host.docker.internal:<porta>`.
+
+```bash
+# portas no .env: TUNNEL_PORTS="15547 15540"  (ou passar na linha de comando)
+tools/tunnels.sh start     # sobe os repasses
+tools/tunnels.sh status    # RELAY = socat, TUNNEL = túnel do tsh em 127.0.0.1
+tools/tunnels.sh stop      # derruba todos (ou só as portas passadas)
+```
+
+- Precisa do `socat` instalado. Os repasses não voltam sozinhos depois de um reboot: rodar o `start` de novo.
+- O login do Teleport expira em algumas horas. Quando vence, a coleta das fontes via túnel para até
+  o próximo `tsh login` (o status mostra `TUNNEL down` se o `tsh proxy` cair).
+- O `pg_isready` não serve para testar o túnel (o Teleport recusa o usuário padrão). Use os gráficos ou
+  os logs do pgwatch (`docker compose logs pgwatch`).
 
 ## Baseline
 
