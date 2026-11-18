@@ -60,7 +60,9 @@ docker compose exec -T postgres psql -U pgwatch -d pgwatch < tools/register-sour
 - Preset `rds` para Amazon RDS, `aurora` para Aurora PostgreSQL. No `aurora`, o `stat_activity` roda a
   cada 60 s em vez de 30 s: o pgwatch manda as métricas de cada ciclo num lote só, com prazo igual ao
   ciclo (o menor divisor comum dos intervalos), e em banco grande o lote passava de 30 s e a coleta
-  daquele ciclo se perdia (`timeout: context deadline exceeded` no log).
+  daquele ciclo se perdia (`timeout: context deadline exceeded` no log). E o `change_events` roda a
+  cada 1 h em vez de 5 min: a detecção de mudanças roda fora do lote, com limite fixo de 60 s, e em
+  banco grande travava as outras coletas da fonte por uns 2 min a cada execução.
 - O nome da fonte é o que aparece no seletor `Database` do Grafana. Padrão: `cliente-ambiente`.
 - O pgwatch relê as fontes a cada 2 minutos. Os gráficos aparecem a partir da segunda coleta.
 

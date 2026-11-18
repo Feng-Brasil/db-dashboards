@@ -6,6 +6,9 @@
 -- pgwatch sends the metrics due in each tick as one batch whose deadline is the tick (the GCD of the
 -- intervals, 30 s with stat_activity at 30). On large databases the batch with table_stats,
 -- stat_statements and index_stats took longer than 30 s and that tick was lost; with 60 s it has 60 s.
+-- change_events runs every hour instead of every 5 min: its change detection queries run inside the
+-- source's collection loop (not in the batch) with a fixed 60 s limit, and on large databases they took
+-- ~2 min, blocking every other metric of that source meanwhile.
 -- Idempotent: applied by the pgwatch-init service on every `docker compose up`.
 
 INSERT INTO pgwatch.metric (name, sqls, init_sql, description, node_status, gauges, is_instance_level, storage_name)
@@ -31,3 +34,7 @@ WHERE name = 'aurora' AND NOT metrics ? 'db_stats_aurora';
 UPDATE pgwatch.preset
 SET metrics = jsonb_set(metrics, '{stat_activity}', '60')
 WHERE name = 'aurora' AND (metrics->>'stat_activity')::int < 60;
+
+UPDATE pgwatch.preset
+SET metrics = jsonb_set(metrics, '{change_events}', '3600')
+WHERE name = 'aurora' AND (metrics->>'change_events')::int < 3600;
