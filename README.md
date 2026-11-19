@@ -10,8 +10,8 @@ implantação nos clientes) está no Notion: [Monitoramento PostgreSQL com pgwat
 | --- | --- | --- | --- |
 | `postgres` | `postgres:17` + `pg_cron` (build local) | `127.0.0.1:5432` | Bancos `pgwatch` (fontes, métricas, presets) e `pgwatch_metrics` (medições, schema `feng`) |
 | `pgwatch` | `cybertecpostgresql/pgwatch:6.0.0` | `8080` | Coletor: lê os bancos monitorados e grava no `pgwatch_metrics`. UI web para cadastrar fontes |
-| `pgwatch-init` | `postgres:17` (só o `psql`) | — | Roda uma vez a cada `up`: cadastra a métrica `db_stats_aurora` e ajusta o preset `aurora` (`stat_activity` a cada 60 s) |
-| `grafana` | `grafana/grafana:13.1` | `3000` | Dashboards (17, pasta `pgwatch (postgres)`) |
+| `pgwatch-init` | `postgres:17` (só o `psql`) | — | Roda uma vez a cada `up` os arquivos de `pgwatch/`: cadastra as métricas `db_stats_aurora` e `index_usage` e ajusta os presets `aurora` e `rds` |
+| `grafana` | `grafana/grafana:13.1` | `3000` | Dashboards (18, pasta `pgwatch (postgres)`) |
 
 Todos com `restart: unless-stopped`: voltam sozinhos depois de um reboot, se o Docker subir com a máquina.
 
@@ -29,7 +29,7 @@ cp .env.example .env
 # preencher as senhas no .env (ex.: python3 -c "import secrets; print(secrets.token_urlsafe(18))")
 chmod 600 .env
 docker compose up -d --build
-docker compose logs pgwatch-init   # deve terminar com "db_stats_aurora ok"
+docker compose logs pgwatch-init   # deve terminar com "db_stats_aurora.sql ok" e "index_usage.sql ok"
 ```
 
 Se o build da imagem do Postgres travar no `apt-get` (rede lenta dentro do Docker, ex.: com VPN
@@ -63,6 +63,10 @@ docker compose exec -T postgres psql -U pgwatch -d pgwatch < tools/register-sour
   daquele ciclo se perdia (`timeout: context deadline exceeded` no log). E o `change_events` roda a
   cada 1 h em vez de 5 min: a detecção de mudanças roda fora do lote, com limite fixo de 60 s, e em
   banco grande travava as outras coletas da fonte por uns 2 min a cada execução.
+- Os dois presets ganham a métrica `index_usage` (a cada 1 h), usada pelo dashboard `7. Index Usage`:
+  o `index_stats` do pgwatch só traz uns 300 índices por banco (os maiores, os mais lidos e os mais
+  usados), e quase nenhum índice sem uso entra nessa lista. A `index_usage` traz o número de scans e o
+  tamanho de todos os índices.
 - O nome da fonte é o que aparece no seletor `Database` do Grafana. Padrão: `cliente-ambiente`.
 - O pgwatch relê as fontes a cada 2 minutos. Os gráficos aparecem a partir da segunda coleta.
 

@@ -48,8 +48,8 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # One-shot: once pgwatch has created its config schema, registers db_stats_aurora and adjusts
-  # the aurora preset (pgwatch/db_stats_aurora.sql). Idempotent, runs on every `up`.
+  # One-shot: once pgwatch has created its config schema, applies pgwatch/*.sql: registers the custom
+  # metrics (db_stats_aurora, index_usage) and adjusts the aurora/rds presets. Idempotent, runs on every `up`.
   pgwatch-init:
     image: postgres:17   # only needs psql
 
@@ -66,7 +66,10 @@ services:
         until [ "$$(psql -XAtc "select to_regclass('pgwatch.preset') is not null and exists (select from pgwatch.preset where name = 'aurora')" 2>/dev/null)" = "t" ]; do
           echo "waiting for pgwatch to create its config schema..."; sleep 5
         done
-        psql -X -q -v ON_ERROR_STOP=1 -f /pgwatch/db_stats_aurora.sql && echo "db_stats_aurora ok"
+        for f in /pgwatch/*.sql; do
+          psql -X -q -v ON_ERROR_STOP=1 -f "$$f" || exit 1
+          echo "$$(basename "$$f") ok"
+        done
     depends_on:
       pgwatch:
         condition: service_started
