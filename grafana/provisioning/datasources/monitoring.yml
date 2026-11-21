@@ -1,5 +1,7 @@
 apiVersion: 1
 
+# Module monitoring: the pgwatch metrics sink, read with the read-only grafana_ro role.
+# The password comes from .env and must be listed in the grafana service environment.
 datasources:
   - name: pgwatch metrics (postgres)
     uid: pgwatch-metrics            # do not change: the dashboards reference this uid

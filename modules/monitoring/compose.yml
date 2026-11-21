@@ -1,0 +1,79 @@
+# Module monitoring: pgwatch (collector) + Postgres (metrics sink, with pg_cron).
+# Included by the docker-compose.yml at the repository root, which also runs Grafana.
+# Relative paths are resolved from this folder; variables come from the .env at the root.
+
+services:
+  postgres:
+    build: ./postgres
+    image: pgwatch-monitoring-postgres:17
+    command:
+      - "-cshared_preload_libraries=pg_cron"
+      # pg_cron runs feng.refresh_baselines() monthly (feng-baseline job, see postgres/init)
+      - "-ccron.database_name=pgwatch_metrics"
+      - "-ccron.timezone=America/Sao_Paulo"
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      PGWATCH_PASSWORD: ${PGWATCH_PASSWORD:?set PGWATCH_PASSWORD in .env}
+      GRAFANA_PG_PASSWORD: ${GRAFANA_PG_PASSWORD:?set GRAFANA_PG_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro,z
+      - ./feng:/feng:ro,z
+    ports:
+      # only reachable from the host itself (psql, backups)
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  pgwatch:
+    image: cybertecpostgresql/pgwatch:6.0.0
+    environment:
+      # sources, metrics and presets live in the pgwatch database (no PW_METRICS)
+      PW_SOURCES: postgresql://pgwatch:${PGWATCH_PASSWORD}@postgres:5432/pgwatch
+      PW_SINK: postgresql://pgwatch:${PGWATCH_PASSWORD}@postgres:5432/pgwatch_metrics
+      # keeps a full closed month of raw data for the monthly baseline (default is 14 days)
+      PW_RETENTION: "40 days"
+      PW_WEBUSER: ${PGWATCH_WEB_USER:-admin}
+      PW_WEBPASSWORD: ${PGWATCH_WEB_PASSWORD:?set PGWATCH_WEB_PASSWORD in .env}
+    ports:
+      - "${PGWATCH_UI_PORT:-8080}:8080"
+    extra_hosts:
+      # lets sources point at tunnels/ports opened on the host (host.docker.internal)
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # One-shot: once pgwatch has created its config schema, applies pgwatch/*.sql: registers the custom
+  # metrics (db_stats_aurora, index_usage) and adjusts the aurora/rds presets. Idempotent, runs on every `up`.
+  pgwatch-init:
+    image: postgres:17   # only needs psql
+    environment:
+      PGHOST: postgres
+      PGUSER: pgwatch
+      PGDATABASE: pgwatch
+      PGPASSWORD: ${PGWATCH_PASSWORD}
+    volumes:
+      - ./pgwatch:/pgwatch:ro,z
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        until [ "$$(psql -XAtc "select to_regclass('pgwatch.preset') is not null and exists (select from pgwatch.preset where name = 'aurora')" 2>/dev/null)" = "t" ]; do
+          echo "waiting for pgwatch to create its config schema..."; sleep 5
+        done
+        for f in /pgwatch/*.sql; do
+          psql -X -q -v ON_ERROR_STOP=1 -f "$$f" || exit 1
+          echo "$$(basename "$$f") ok"
+        done
+    depends_on:
+      pgwatch:
+        condition: service_started
+    restart: "no"
+
+volumes:
+  pgdata:

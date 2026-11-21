@@ -1,0 +1,14 @@
+apiVersion: 1
+
+# Module monitoring: modules/monitoring/dashboards (mounted at /var/lib/grafana/modules).
+# Dashboards provisioned from files can't be saved from the UI: edit the JSON and open a PR.
+providers:
+  - name: monitoring
+    orgId: 1
+    folder: pgwatch (postgres)
+    type: file
+    disableDeletion: false
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/modules/monitoring/dashboards

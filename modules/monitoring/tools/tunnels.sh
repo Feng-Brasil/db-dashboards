@@ -2,11 +2,11 @@
 # Relays local tunnels (e.g. `tsh proxy db --tunnel --port=<port>`, which listen only on 127.0.0.1)
 # to the Docker bridge, so pgwatch reaches them as host.docker.internal:<port>.
 #
-# Usage: tools/tunnels.sh start|stop|status [port ...]
-# Without ports, uses TUNNEL_PORTS from .env (e.g. TUNNEL_PORTS="15547 15540").
+# Usage: modules/monitoring/tools/tunnels.sh start|stop|status [port ...]
+# Without ports, uses TUNNEL_PORTS from the .env at the repository root (e.g. TUNNEL_PORTS="15547 15540").
 # Temporary workaround: the final machine should reach the databases directly.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../../.."
 
 cmd=${1:-status}
 shift || true
