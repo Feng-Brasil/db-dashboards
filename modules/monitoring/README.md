@@ -1,7 +1,7 @@
 # Módulo monitoring (pgwatch)
 
 Coleta de métricas dos bancos PostgreSQL dos clientes (Amazon RDS e Aurora) com o pgwatch, e os
-dashboards da pasta `pgwatch (postgres)` no Grafana. A documentação completa (métricas, dashboards,
+dashboards da pasta `Monitoring` no Grafana. A documentação completa (métricas, dashboards,
 análise de queries, baseline, revisão periódica e implantação nos clientes) está no Notion:
 [Monitoramento PostgreSQL com pgwatch](https://app.notion.com/p/3fd5bcd8271880adaf8ed5b5eaa3579b).
 

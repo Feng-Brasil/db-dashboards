@@ -10,7 +10,7 @@ Para criar um módulo ou contribuir com um dashboard, veja o [CONTRIBUTING.md](C
 
 | Módulo | Pasta no Grafana | O que mostra | Responsável |
 | --- | --- | --- | --- |
-| [monitoring](modules/monitoring/README.md) | `pgwatch (postgres)` | Monitoramento dos bancos dos clientes (RDS e Aurora) com o pgwatch: saúde, queries, tabelas, índices, baseline mensal | Lucas Fiorelli |
+| [monitoring](modules/monitoring/README.md) | `Monitoring` | Monitoramento dos bancos dos clientes (RDS e Aurora) com o pgwatch: saúde, queries, tabelas, índices, baseline mensal | Lucas Fiorelli |
 
 ## Estrutura
 
@@ -72,6 +72,11 @@ volumes novos e vazios.
 - **Atualizar imagens:** trocar a tag no compose (`docker-compose.yml` ou `modules/<modulo>/compose.yml`)
   e `docker compose up -d`.
 - **Atualizar a instalação:** `git pull` e `docker compose up -d`. Nunca use `down -v`, que apaga os volumes.
+- **Renomear a pasta de um módulo:** trocar só o `folder:` do provider cria uma pasta nova vazia, e os
+  dashboards continuam na antiga (o Grafana só move um dashboard quando o JSON dele muda). Em cada
+  instalação que já existe, renomeie antes a pasta pela tela (Dashboards → pasta → editar o título)
+  para o nome novo, e depois faça o `git pull`. Assim a pasta mantém as permissões e os dashboards
+  criados pela tela dentro dela.
 
 ## Backup e migração para outra máquina
 
