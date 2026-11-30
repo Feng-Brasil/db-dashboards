@@ -15,7 +15,7 @@ Responsável: Lucas Fiorelli. Os comandos abaixo rodam na raiz do repositório.
 | `pgwatch` | `cybertecpostgresql/pgwatch:6.0.0` | `8080` | Coletor: lê os bancos monitorados e grava no `pgwatch_metrics`. UI web para cadastrar fontes |
 | `pgwatch-init` | `postgres:17` (só o `psql`) | — | Roda uma vez a cada `up` os arquivos de `pgwatch/`: cadastra as métricas `db_stats_aurora` e `index_usage` e ajusta os presets `aurora` e `rds` |
 
-Os 18 dashboards ficam em `dashboards/`, e o datasource `pgwatch-metrics` (role só leitura
+Os 19 dashboards ficam em `dashboards/`, e o datasource `pgwatch-metrics` (role só leitura
 `grafana_ro`) em `grafana/provisioning/datasources/monitoring.yml`, na raiz.
 
 Na primeira subida, o Postgres cria os bancos, as roles `pgwatch` e `grafana_ro`, o schema `feng` e o
@@ -95,6 +95,17 @@ O dashboard `6-baseline.json` é gerado por `tools/build_baseline_dash.py`:
 
 ```bash
 python3 modules/monitoring/tools/build_baseline_dash.py modules/monitoring/dashboards/6-baseline.json
+```
+
+## Crescimento anormal de tabelas
+
+O dashboard `8. Crescimento anormal de tabelas` (usado na revisão mensal de riscos) junta todos os clientes e
+lista as tabelas cujo maior ganho em um dia foi pelo menos 3 vezes o ganho diário normal delas (mediana) e
+pelo menos 10 MB. Lê só a última coleta do `table_stats` de cada dia, pelo índice `(dbname, time)`; nada é
+gravado. As cores dos clientes, o critério e o piso ficam no gerador:
+
+```bash
+python3 modules/monitoring/tools/build_table_growth_dash.py modules/monitoring/dashboards/
 ```
 
 ## Manutenção

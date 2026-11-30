@@ -1,0 +1,1140 @@
+{
+  "apiVersion": "dashboard.grafana.app/v2",
+  "kind": "Dashboard",
+  "metadata": {
+    "name": "table-growth-anomalies"
+  },
+  "spec": {
+    "annotations": [
+      {
+        "kind": "AnnotationQuery",
+        "spec": {
+          "query": {
+            "kind": "DataQuery",
+            "group": "datasource",
+            "version": "v0",
+            "datasource": {
+              "name": "grafana"
+            },
+            "spec": {}
+          },
+          "enable": true,
+          "hide": true,
+          "iconColor": "rgba(0, 211, 255, 1)",
+          "name": "Annotations & Alerts",
+          "builtIn": true,
+          "legacyOptions": {
+            "type": "dashboard"
+          }
+        }
+      }
+    ],
+    "cursorSync": "Crosshair",
+    "description": "Todos os casos de crescimento anormal de tabela em todos os clientes (até 40 dias), comparando cada tabela com o próprio crescimento diário. Lê só a última coleta do table_stats de cada dia; nada é gravado.",
+    "editable": true,
+    "links": [],
+    "liveNow": false,
+    "preload": false,
+    "tags": [
+      "pgwatch"
+    ],
+    "timeSettings": {
+      "timezone": "browser",
+      "from": "now-30d",
+      "to": "now",
+      "autoRefresh": "",
+      "autoRefreshIntervals": [
+        "1h",
+        "6h",
+        "1d"
+      ],
+      "hideTimepicker": false,
+      "fiscalYearStartMonth": 0
+    },
+    "title": "8. Crescimento anormal de tabelas",
+    "variables": [
+      {
+        "kind": "QueryVariable",
+        "spec": {
+          "name": "dbname",
+          "current": {
+            "text": [
+              "All"
+            ],
+            "value": [
+              "$__all"
+            ]
+          },
+          "label": "Cliente",
+          "description": "Clientes incluídos (todos por padrão)",
+          "hide": "dontHide",
+          "refresh": "onDashboardLoad",
+          "skipUrlSync": false,
+          "query": {
+            "kind": "DataQuery",
+            "group": "grafana-postgresql-datasource",
+            "version": "v0",
+            "datasource": {
+              "name": "pgwatch-metrics"
+            },
+            "spec": {
+              "__legacyStringValue": "SELECT DISTINCT dbname FROM admin.all_distinct_dbname_metrics WHERE metric = 'table_stats' ORDER BY 1;"
+            }
+          },
+          "regex": "",
+          "sort": "disabled",
+          "definition": "",
+          "options": [],
+          "multi": true,
+          "includeAll": true,
+          "allowCustomValue": true
+        }
+      }
+    ],
+    "elements": {
+      "panel-1": {
+        "kind": "Panel",
+        "spec": {
+          "id": 1,
+          "title": "",
+          "description": "",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "grafana-postgresql-datasource",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "pgwatch-metrics"
+                      },
+                      "spec": {
+                        "format": "table",
+                        "rawQuery": true,
+                        "rawSql": "with days as (\n  select d::date as day\n  from generate_series(($__timeFrom()::timestamptz at time zone 'America/Sao_Paulo')::date,\n                       ($__timeTo()::timestamptz at time zone 'America/Sao_Paulo')::date, interval '1 day') d\n), snap as (\n  select s.dbname, days.day, t.max_time\n  from unnest(array[$dbname]::text[]) s(dbname)\n  cross join days\n  cross join lateral (\n    select max(time) as max_time from table_stats\n    where dbname = s.dbname\n      and time >= days.day::timestamp at time zone 'America/Sao_Paulo'\n      and time <  (days.day + 1)::timestamp at time zone 'America/Sao_Paulo'\n  ) t\n  where t.max_time is not null\n), daily as (\n  select st.dbname, sn.day, st.tag_data->>'table_full_name' as table_full_name,\n         (st.data->>'total_relation_size_b')::int8 as size_b\n  from snap sn\n  join table_stats st on st.dbname = sn.dbname and st.time = sn.max_time\n), delta as (\n  select dbname, table_full_name, day, size_b,\n         (size_b - lag(size_b) over w)::float8 / nullif(day - lag(day) over w, 0) as delta_b\n  from daily\n  window w as (partition by dbname, table_full_name order by day)\n), agg as (\n  select dbname, table_full_name,\n         (array_agg(size_b order by day desc))[1] as size_now_b,\n         (array_agg(size_b order by day))[1] as size_start_b,\n         percentile_cont(0.5) within group (order by delta_b) as typical_b,\n         max(delta_b) as jump_b,\n         (array_agg(day order by delta_b desc nulls last))[1] as jump_day,\n         count(delta_b) as days\n  from delta\n  group by 1, 2\n), flagged as (\n  select * from agg\n  where days >= 7\n    and jump_b >= 10 * 1048576.0\n    and jump_b >= 3 * greatest(typical_b, 0)\n)\nselect count(*) as cases,\n       count(distinct dbname) as clients,\n       max(jump_b) as biggest_jump\nfrom flagged",
+                        "editorMode": "code"
+                      }
+                    },
+                    "refId": "A",
+                    "hidden": false
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "12.3.4",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "values": false,
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": ""
+                },
+                "orientation": "vertical",
+                "textMode": "value_and_name",
+                "wideLayout": true,
+                "colorMode": "background_solid",
+                "graphMode": "none",
+                "justifyMode": "center",
+                "showPercentChange": false
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "#2C3235"
+                  },
+                  "decimals": 0
+                },
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "cases"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Casos encontrados"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "short"
+                      },
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "thresholds"
+                        }
+                      },
+                      {
+                        "id": "thresholds",
+                        "value": {
+                          "mode": "absolute",
+                          "steps": [
+                            {
+                              "value": null,
+                              "color": "#2C3235"
+                            },
+                            {
+                              "value": 1,
+                              "color": "#FF9830"
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "clients"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Clientes afetados"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "short"
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "biggest_jump"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Maior ganho em um dia"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "bytes"
+                      },
+                      {
+                        "id": "decimals",
+                        "value": 1
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "panel-2": {
+        "kind": "Panel",
+        "spec": {
+          "id": 2,
+          "title": "Crescimento anormal: todos os casos",
+          "description": "Tabelas cujo maior ganho em um dia ficou bem acima do ganho normal delas, em todos os clientes. Clique na tabela para abrir os detalhes.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "grafana-postgresql-datasource",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "pgwatch-metrics"
+                      },
+                      "spec": {
+                        "format": "table",
+                        "rawQuery": true,
+                        "rawSql": "with days as (\n  select d::date as day\n  from generate_series(($__timeFrom()::timestamptz at time zone 'America/Sao_Paulo')::date,\n                       ($__timeTo()::timestamptz at time zone 'America/Sao_Paulo')::date, interval '1 day') d\n), snap as (\n  select s.dbname, days.day, t.max_time\n  from unnest(array[$dbname]::text[]) s(dbname)\n  cross join days\n  cross join lateral (\n    select max(time) as max_time from table_stats\n    where dbname = s.dbname\n      and time >= days.day::timestamp at time zone 'America/Sao_Paulo'\n      and time <  (days.day + 1)::timestamp at time zone 'America/Sao_Paulo'\n  ) t\n  where t.max_time is not null\n), daily as (\n  select st.dbname, sn.day, st.tag_data->>'table_full_name' as table_full_name,\n         (st.data->>'total_relation_size_b')::int8 as size_b\n  from snap sn\n  join table_stats st on st.dbname = sn.dbname and st.time = sn.max_time\n), delta as (\n  select dbname, table_full_name, day, size_b,\n         (size_b - lag(size_b) over w)::float8 / nullif(day - lag(day) over w, 0) as delta_b\n  from daily\n  window w as (partition by dbname, table_full_name order by day)\n), agg as (\n  select dbname, table_full_name,\n         (array_agg(size_b order by day desc))[1] as size_now_b,\n         (array_agg(size_b order by day))[1] as size_start_b,\n         percentile_cont(0.5) within group (order by delta_b) as typical_b,\n         max(delta_b) as jump_b,\n         (array_agg(day order by delta_b desc nulls last))[1] as jump_day,\n         count(delta_b) as days\n  from delta\n  group by 1, 2\n), flagged as (\n  select * from agg\n  where days >= 7\n    and jump_b >= 10 * 1048576.0\n    and jump_b >= 3 * greatest(typical_b, 0)\n)\nselect dbname as client,\n       table_full_name,\n       jump_b as biggest_daily_jump,\n       typical_b as typical_daily_growth,\n       round((jump_b / nullif(greatest(typical_b, 0), 0))::numeric, 1) as times_normal,\n       to_char(jump_day, 'DD/MM') as jump_day,\n       size_now_b - size_start_b as growth,\n       round((100.0 * (size_now_b - size_start_b) / nullif(size_start_b, 0))::numeric, 1) as growth_pct,\n       size_now_b as total_relation_size\nfrom flagged\norder by jump_b desc",
+                        "editorMode": "code"
+                      }
+                    },
+                    "refId": "A",
+                    "hidden": false
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "table",
+            "version": "12.3.4",
+            "spec": {
+              "options": {
+                "cellHeight": "md",
+                "showHeader": true,
+                "enablePagination": false,
+                "footer": {
+                  "show": false,
+                  "reducer": [
+                    "sum"
+                  ],
+                  "countRows": false,
+                  "fields": ""
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "decimals": 1,
+                  "custom": {
+                    "align": "auto",
+                    "cellOptions": {
+                      "type": "auto"
+                    },
+                    "inspect": false,
+                    "filterable": true
+                  }
+                },
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "client"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Cliente"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 170
+                      },
+                      {
+                        "id": "mappings",
+                        "value": [
+                          {
+                            "type": "value",
+                            "options": {
+                              "BARCELONA PROD": {
+                                "color": "#FFD100",
+                                "index": 0
+                              },
+                              "BOTAFOGO PROD": {
+                                "color": "#000000",
+                                "index": 1
+                              },
+                              "FLAMENGO PROD": {
+                                "color": "#C8102E",
+                                "index": 2
+                              },
+                              "FLUMINENSE PROD": {
+                                "color": "#7A1F3D",
+                                "index": 3
+                              },
+                              "SPFC PROD": {
+                                "color": "#FFFFFF",
+                                "index": 4
+                              },
+                              "VASCO SE PROD": {
+                                "color": "#000000",
+                                "index": 5
+                              },
+                              "VASCO ST PROD": {
+                                "color": "#000000",
+                                "index": 6
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "color-background",
+                          "mode": "basic",
+                          "applyToRow": false
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "table_full_name"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Tabela"
+                      },
+                      {
+                        "id": "custom.inspect",
+                        "value": true
+                      },
+                      {
+                        "id": "custom.minWidth",
+                        "value": 240
+                      },
+                      {
+                        "id": "links",
+                        "value": [
+                          {
+                            "targetBlank": false,
+                            "title": "Abrir detalhes da tabela",
+                            "url": "/d/table-details/table-details?orgId=1&var-dbname=${__data.fields.client}&var-table_full_name=${__data.fields.table_full_name}"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "biggest_daily_jump"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Maior ganho em um dia"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "bytes"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 230
+                      },
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "continuous-YlRd"
+                        }
+                      },
+                      {
+                        "id": "min",
+                        "value": 0
+                      },
+                      {
+                        "id": "fieldMinMax",
+                        "value": true
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "gauge",
+                          "mode": "gradient",
+                          "valueDisplayMode": "text"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "typical_daily_growth"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Ganho diário normal"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "bytes"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 185
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "times_normal"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Vezes o normal diário"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "suffix:×"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 190
+                      },
+                      {
+                        "id": "mappings",
+                        "value": [
+                          {
+                            "type": "special",
+                            "options": {
+                              "match": "null",
+                              "result": {
+                                "text": "sem aumento",
+                                "index": 0
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "color-text"
+                        }
+                      },
+                      {
+                        "id": "thresholds",
+                        "value": {
+                          "mode": "absolute",
+                          "steps": [
+                            {
+                              "value": null,
+                              "color": "#FF9830"
+                            },
+                            {
+                              "value": 10,
+                              "color": "#E02F44"
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "jump_day"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Dia"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 80
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "growth"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Crescimento no período"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "bytes"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 205
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "growth_pct"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Crescimento %"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "percent"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 130
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "total_relation_size"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Tamanho atual"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "bytes"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 130
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "panel-3": {
+        "kind": "Panel",
+        "spec": {
+          "id": 3,
+          "title": "Ganho diário por cliente",
+          "description": "Bytes ganhos por dia pelas tabelas listadas, empilhados por cliente. Os picos são os momentos sinalizados.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "grafana-postgresql-datasource",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "pgwatch-metrics"
+                      },
+                      "spec": {
+                        "format": "time_series",
+                        "rawQuery": true,
+                        "rawSql": "with days as (\n  select d::date as day\n  from generate_series(($__timeFrom()::timestamptz at time zone 'America/Sao_Paulo')::date,\n                       ($__timeTo()::timestamptz at time zone 'America/Sao_Paulo')::date, interval '1 day') d\n), snap as (\n  select s.dbname, days.day, t.max_time\n  from unnest(array[$dbname]::text[]) s(dbname)\n  cross join days\n  cross join lateral (\n    select max(time) as max_time from table_stats\n    where dbname = s.dbname\n      and time >= days.day::timestamp at time zone 'America/Sao_Paulo'\n      and time <  (days.day + 1)::timestamp at time zone 'America/Sao_Paulo'\n  ) t\n  where t.max_time is not null\n), daily as (\n  select st.dbname, sn.day, st.tag_data->>'table_full_name' as table_full_name,\n         (st.data->>'total_relation_size_b')::int8 as size_b\n  from snap sn\n  join table_stats st on st.dbname = sn.dbname and st.time = sn.max_time\n), delta as (\n  select dbname, table_full_name, day, size_b,\n         (size_b - lag(size_b) over w)::float8 / nullif(day - lag(day) over w, 0) as delta_b\n  from daily\n  window w as (partition by dbname, table_full_name order by day)\n), agg as (\n  select dbname, table_full_name,\n         (array_agg(size_b order by day desc))[1] as size_now_b,\n         (array_agg(size_b order by day))[1] as size_start_b,\n         percentile_cont(0.5) within group (order by delta_b) as typical_b,\n         max(delta_b) as jump_b,\n         (array_agg(day order by delta_b desc nulls last))[1] as jump_day,\n         count(delta_b) as days\n  from delta\n  group by 1, 2\n), flagged as (\n  select * from agg\n  where days >= 7\n    and jump_b >= 10 * 1048576.0\n    and jump_b >= 3 * greatest(typical_b, 0)\n)\nselect (d.day::timestamp at time zone 'America/Sao_Paulo') as time, d.dbname as metric, sum(d.delta_b) as value\nfrom delta d\njoin flagged f on f.dbname = d.dbname and f.table_full_name = d.table_full_name\nwhere d.delta_b is not null\ngroup by 1, 2\norder by 1",
+                        "editorMode": "code"
+                      }
+                    },
+                    "refId": "A",
+                    "hidden": false
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "12.3.4",
+            "spec": {
+              "options": {
+                "legend": {
+                  "calcs": [],
+                  "displayMode": "list",
+                  "placement": "bottom",
+                  "showLegend": true
+                },
+                "tooltip": {
+                  "mode": "multi",
+                  "sort": "desc",
+                  "hideZeros": true
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "bytes",
+                  "color": {
+                    "mode": "palette-classic-by-name"
+                  },
+                  "custom": {
+                    "drawStyle": "bars",
+                    "lineInterpolation": "smooth",
+                    "lineWidth": 1,
+                    "fillOpacity": 85,
+                    "gradientMode": "none",
+                    "barAlignment": 0,
+                    "showPoints": "never",
+                    "spanNulls": true,
+                    "stacking": {
+                      "mode": "normal",
+                      "group": "A"
+                    },
+                    "axisPlacement": "auto",
+                    "axisSoftMin": 0,
+                    "axisBorderShow": false,
+                    "axisGridShow": true
+                  }
+                },
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "BARCELONA PROD"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#FFD100"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "BOTAFOGO PROD"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#BFBFBF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "FLAMENGO PROD"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#C8102E"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "FLUMINENSE PROD"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A3294F"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "SPFC PROD"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#FFFFFF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "VASCO SE PROD"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#6E6E6E"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "VASCO ST PROD"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#6E6E6E"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "panel-4": {
+        "kind": "Panel",
+        "spec": {
+          "id": 4,
+          "title": "Tamanho das tabelas listadas",
+          "description": "Tamanho total no fim de cada dia (cliente · tabela).",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "grafana-postgresql-datasource",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "pgwatch-metrics"
+                      },
+                      "spec": {
+                        "format": "time_series",
+                        "rawQuery": true,
+                        "rawSql": "with days as (\n  select d::date as day\n  from generate_series(($__timeFrom()::timestamptz at time zone 'America/Sao_Paulo')::date,\n                       ($__timeTo()::timestamptz at time zone 'America/Sao_Paulo')::date, interval '1 day') d\n), snap as (\n  select s.dbname, days.day, t.max_time\n  from unnest(array[$dbname]::text[]) s(dbname)\n  cross join days\n  cross join lateral (\n    select max(time) as max_time from table_stats\n    where dbname = s.dbname\n      and time >= days.day::timestamp at time zone 'America/Sao_Paulo'\n      and time <  (days.day + 1)::timestamp at time zone 'America/Sao_Paulo'\n  ) t\n  where t.max_time is not null\n), daily as (\n  select st.dbname, sn.day, st.tag_data->>'table_full_name' as table_full_name,\n         (st.data->>'total_relation_size_b')::int8 as size_b\n  from snap sn\n  join table_stats st on st.dbname = sn.dbname and st.time = sn.max_time\n), delta as (\n  select dbname, table_full_name, day, size_b,\n         (size_b - lag(size_b) over w)::float8 / nullif(day - lag(day) over w, 0) as delta_b\n  from daily\n  window w as (partition by dbname, table_full_name order by day)\n), agg as (\n  select dbname, table_full_name,\n         (array_agg(size_b order by day desc))[1] as size_now_b,\n         (array_agg(size_b order by day))[1] as size_start_b,\n         percentile_cont(0.5) within group (order by delta_b) as typical_b,\n         max(delta_b) as jump_b,\n         (array_agg(day order by delta_b desc nulls last))[1] as jump_day,\n         count(delta_b) as days\n  from delta\n  group by 1, 2\n), flagged as (\n  select * from agg\n  where days >= 7\n    and jump_b >= 10 * 1048576.0\n    and jump_b >= 3 * greatest(typical_b, 0)\n)\nselect (d.day::timestamp at time zone 'America/Sao_Paulo') as time,\n       d.dbname || ' · ' || d.table_full_name as metric, d.size_b as value\nfrom daily d\njoin flagged f on f.dbname = d.dbname and f.table_full_name = d.table_full_name\norder by 1",
+                        "editorMode": "code"
+                      }
+                    },
+                    "refId": "A",
+                    "hidden": false
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "12.3.4",
+            "spec": {
+              "options": {
+                "legend": {
+                  "calcs": [],
+                  "displayMode": "list",
+                  "placement": "bottom",
+                  "showLegend": true
+                },
+                "tooltip": {
+                  "mode": "multi",
+                  "sort": "desc",
+                  "hideZeros": true
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "bytes",
+                  "color": {
+                    "mode": "palette-classic-by-name"
+                  },
+                  "custom": {
+                    "drawStyle": "line",
+                    "lineInterpolation": "smooth",
+                    "lineWidth": 2,
+                    "fillOpacity": 8,
+                    "gradientMode": "opacity",
+                    "barAlignment": 0,
+                    "showPoints": "never",
+                    "spanNulls": true,
+                    "stacking": {
+                      "mode": "none",
+                      "group": "A"
+                    },
+                    "axisPlacement": "auto",
+                    "axisSoftMin": 0,
+                    "axisBorderShow": false,
+                    "axisGridShow": true
+                  }
+                },
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "^BARCELONA PROD · .*"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#FFD100"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "^BOTAFOGO PROD · .*"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#BFBFBF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "^FLAMENGO PROD · .*"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#C8102E"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "^FLUMINENSE PROD · .*"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A3294F"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "^SPFC PROD · .*"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#FFFFFF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "^VASCO SE PROD · .*"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#6E6E6E"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "^VASCO ST PROD · .*"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#6E6E6E"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "panel-5": {
+        "kind": "Panel",
+        "spec": {
+          "id": 5,
+          "title": "",
+          "description": "",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "text",
+            "version": "12.3.4",
+            "spec": {
+              "options": {
+                "mode": "markdown",
+                "content": "**O que mostra:** todos os casos de crescimento anormal de tabela entre todos os clientes, com o cliente de cada caso. Dados: `table_stats` do pgwatch, última coleta de cada dia (horário de Brasília), tamanho total (tabela + índices + toast). Nada é gravado; o banco de métricas guarda 40 dias, então o período não pode passar disso.\n\n**Ganho normal:** a mediana dos ganhos de cada dia da tabela no período.\n\n**Critério:** a tabela aparece quando o maior ganho dela é pelo menos 3 vezes o ganho normal. Todos os casos do período são listados, do maior salto para o menor. Saltos menores que 10 MB são sempre ignorados (ruído de tabelas pequenas). *sem aumento* quer dizer que o ganho normal é zero: na maioria das vezes a tabela não cresceu (o Postgres reaproveita o espaço livre de linhas apagadas), então qualquer salto é anormal.\n\nCada cliente tem sua própria infraestrutura: compare uma tabela com o próprio histórico, não com outros clientes. Tabelas com menos de 7 dias de dados ficam de fora. Redução de tamanho (VACUUM FULL, repack) não conta como crescimento. As cores dos clientes ficam em `tools/build_table_growth_dash.py`.",
+                "code": {
+                  "language": "plaintext",
+                  "showLineNumbers": false,
+                  "showMiniMap": false
+                }
+              },
+              "fieldConfig": {
+                "defaults": {},
+                "overrides": []
+              }
+            }
+          }
+        }
+      }
+    },
+    "layout": {
+      "kind": "RowsLayout",
+      "spec": {
+        "rows": [
+          {
+            "kind": "RowsLayoutRow",
+            "spec": {
+              "title": "Visão geral",
+              "collapse": false,
+              "layout": {
+                "kind": "GridLayout",
+                "spec": {
+                  "items": [
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "x": 0,
+                        "y": 0,
+                        "width": 24,
+                        "height": 4,
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-1"
+                        }
+                      }
+                    },
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "x": 0,
+                        "y": 4,
+                        "width": 24,
+                        "height": 13,
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-2"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "kind": "RowsLayoutRow",
+            "spec": {
+              "title": "Tendência",
+              "collapse": false,
+              "layout": {
+                "kind": "GridLayout",
+                "spec": {
+                  "items": [
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "x": 0,
+                        "y": 0,
+                        "width": 12,
+                        "height": 10,
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-3"
+                        }
+                      }
+                    },
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "x": 12,
+                        "y": 0,
+                        "width": 12,
+                        "height": 10,
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-4"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "kind": "RowsLayoutRow",
+            "spec": {
+              "title": "Como ler",
+              "collapse": true,
+              "layout": {
+                "kind": "GridLayout",
+                "spec": {
+                  "items": [
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "x": 0,
+                        "y": 0,
+                        "width": 24,
+                        "height": 9,
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-5"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}
