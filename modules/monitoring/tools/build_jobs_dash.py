@@ -138,12 +138,12 @@ CTE = f"""with snap as (
          greatest(j.last_start, lr.last_hour) as last_run,
          t.gap_h,
          extract(epoch from $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour)) / 3600 as idle_h,
-         case when lr.last_hour is null then 'Sem execução no período' else 'Atrasado' end as situacao
+         case when j.last_start < $__timeFrom() then 'Sem execução no período' else 'Atrasado' end as situacao
   from jobs j
   left join typical_gap t on t.dbname = j.dbname and t.jobid = j.jobid
   left join last_run lr on lr.dbname = j.dbname and lr.jobid = j.jobid
   where j.visto
-    and (lr.last_hour is null
+    and (j.last_start < $__timeFrom()  -- última execução vem da linha "atual" (lida na origem), não do histórico coletado
          or (t.n >= 2
              and $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour) > make_interval(secs => (2 * t.gap_h + 2) * 3600)))
 ), etl as (
