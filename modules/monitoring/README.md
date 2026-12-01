@@ -124,8 +124,7 @@ GRANT SELECT ON public.cron_job_run_details TO pgwatch;
 
 Cliente sem a tabela ou sem o GRANT não aparece no dashboard (a coleta registra erro no log do pgwatch).
 A cópia não tem o `cron.job`: o job é identificado pelo procedimento que o comando chama (o comando inteiro
-não é guardado, porque pode ter credenciais) e um job desativado de propósito aparece como parado. O card
-"Cópia do ETL atualizada há" mostra se o ETL está em dia.
+não é guardado, porque pode ter credenciais) e um job desativado de propósito aparece como parado.
 
 O JSON é gerado por `tools/build_jobs_dash.py` (critérios e cores dos clientes ficam lá):
 

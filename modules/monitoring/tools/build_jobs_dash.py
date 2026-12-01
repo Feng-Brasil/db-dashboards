@@ -25,8 +25,6 @@ TZ = "America/Sao_Paulo"
 UNSTABLE_FACTOR = 3   # maior duração >= 3x a típica
 UNSTABLE_MIN_S = 60   # e >= 60 s (abaixo disso a variação não pesa)
 MIN_HOURS = 5         # horas com execução para calcular a duração típica
-ETL_WARN_H = 3        # cópia sem execução nova há 3 h: laranja (pior cliente)
-ETL_LATE_H = 24       # há 24 h: vermelho
 
 # Mesma paleta do dashboard 8 (tools/build_table_growth_dash.py): cor principal do escudo de cada clube.
 # "tabela": fundo da célula; "grafico": cor da série (clubes pretos viram cinza no fundo escuro).
@@ -65,7 +63,6 @@ def steps(*pairs):
 # ---- SQL ---------------------------------------------------------------------------------------------
 # snap: última versão de cada linha (cliente, job, hora) coletada no período.
 # jobs: última execução de cada job (últimos 40 dias); "visto" = apareceu na última coleta do cliente.
-# etl: última execução copiada por cliente, para saber se o ETL da cópia está em dia.
 # hours: execuções por job e hora dentro do período.
 # fail / unstable / stopped: os três problemas do dashboard.
 CTE = f"""with snap as (
@@ -146,11 +143,6 @@ CTE = f"""with snap as (
     and (j.last_start < $__timeFrom()  -- última execução vem da linha "atual" (lida na origem), não do histórico coletado
          or (t.n >= 2
              and $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour) > make_interval(secs => (2 * t.gap_h + 2) * 3600)))
-), etl as (
-  select dbname, max(last_start) as last_copied
-  from jobs
-  where visto
-  group by 1
 ), names as (
   select dbname, jobid, job from jobs
 )"""
@@ -161,8 +153,7 @@ select (select count(*) from jobs where visto) as monitored,
        (select coalesce(sum(failed), 0) from fail) as failed_runs,
        (select round(100 * (1 - sum(failed)::numeric / nullif(sum(done), 0)), 2) from fail) as success_pct,
        (select count(*) from unstable) as jobs_unstable,
-       (select count(*) from stopped) as jobs_stopped,
-       (select round((extract(epoch from $__timeTo()::timestamptz - min(last_copied)) / 3600)::numeric, 1) from etl) as etl_lag_h"""
+       (select count(*) from stopped) as jobs_stopped"""
 
 SQL_FAILED = CTE + """
 select f.dbname as client,
@@ -270,12 +261,11 @@ def stat_viz(field, thresholds, unit="short", decimals=0):
 ok_when_zero = steps((None, GREY), (0, GREEN), (1, RED))
 STATS = [  # (campo, nome, thresholds, unidade, casas, largura)
     ("monitored", "Jobs monitorados", steps((None, GREY)), "short", 0, 4),
-    ("jobs_failed", "Jobs com falha", ok_when_zero, "short", 0, 3),
+    ("jobs_failed", "Jobs com falha", ok_when_zero, "short", 0, 4),
     ("failed_runs", "Execuções com falha", ok_when_zero, "short", 0, 4),
-    ("success_pct", "Taxa de sucesso", steps((None, GREY), (0, RED), (95, ORANGE), (99.5, GREEN)), "percent", 2, 3),
-    ("jobs_unstable", "Duração instável", steps((None, GREY), (0, GREEN), (1, ORANGE)), "short", 0, 3),
-    ("jobs_stopped", "Jobs parados", ok_when_zero, "short", 0, 3),
-    ("etl_lag_h", "Cópia do ETL atualizada há", steps((None, GREY), (0, GREEN), (ETL_WARN_H, ORANGE), (ETL_LATE_H, RED)), "h", 1, 4),
+    ("success_pct", "Taxa de sucesso", steps((None, GREY), (0, RED), (95, ORANGE), (99.5, GREEN)), "percent", 2, 4),
+    ("jobs_unstable", "Duração instável", steps((None, GREY), (0, GREEN), (1, ORANGE)), "short", 0, 4),
+    ("jobs_stopped", "Jobs parados", ok_when_zero, "short", 0, 4),
 ]
 STAT_DESC = {
     "monitored": "Jobs vistos na última coleta de cada cliente.",
@@ -284,7 +274,6 @@ STAT_DESC = {
     "success_pct": "Execuções concluídas com sucesso sobre o total concluído no período.",
     "jobs_unstable": f"Jobs cuja maior duração passou de {UNSTABLE_FACTOR}× a típica (e de {UNSTABLE_MIN_S} s).",
     "jobs_stopped": "Jobs atrasados ou sem execução no período.",
-    "etl_lag_h": "Horas desde a execução mais recente copiada, no cliente mais atrasado.",
 }
 
 EMPTY = "Sem dados no período"
@@ -336,8 +325,6 @@ about = ("**O que mostra:** os jobs do `pg_cron` de todos os clientes que falhar
          "**Jobs parados:** jobs que não rodam há mais de 2× o intervalo de costume + 2 h (*Atrasado*), ou que rodaram nos "
          "últimos 40 dias mas não no período (*Sem execução no período*; jobs mensais podem aparecer aqui). Um job desativado de "
          "propósito também aparece, porque a cópia não tem o `cron.job`.\n\n"
-         "**Cópia do ETL atualizada há:** horas desde a execução mais recente copiada, no cliente mais atrasado. Se estiver "
-         "vermelho, o problema pode ser o ETL e não os jobs.\n\n"
          "**Job:** nome do procedimento que o comando chama (ex.: `job.split_base_log`); o comando inteiro não é guardado.\n\n"
          "Dados: métrica `cron_job_runs` do pgwatch, coletada a cada 1 h da cópia `public.cron_job_run_details` de cada cliente "
          "(o pg_cron roda num database separado). A role `pgwatch` precisa de SELECT nela (`tools/grant-cron-monitor.sql`); "
