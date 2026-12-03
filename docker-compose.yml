@@ -21,6 +21,9 @@ services:
       GF_INSTALL_PLUGINS: marcusolsson-treemap-panel
       GF_FEATURE_TOGGLES_ENABLE: dashboardNewLayouts
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/modules/monitoring/dashboards/0-health-check.json
+      # embed (iframe) and public URL behind a proxy/tunnel (e.g. ngrok); set both in .env
+      GF_SECURITY_ALLOW_EMBEDDING: ${GRAFANA_ALLOW_EMBEDDING:-false}
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-%(protocol)s://%(domain)s:%(http_port)s/}   # Grafana default
       # Datasource passwords, read by grafana/provisioning/datasources/<module>.yml. Pass each one
       # explicitly (no env_file), so Grafana does not get the passwords of the other services.
       GRAFANA_PG_PASSWORD: ${GRAFANA_PG_PASSWORD}   # monitoring
