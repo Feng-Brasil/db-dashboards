@@ -1,0 +1,2212 @@
+{
+  "apiVersion": "dashboard.grafana.app/v2",
+  "kind": "Dashboard",
+  "metadata": {
+    "name": "jobs-failures"
+  },
+  "spec": {
+    "annotations": [
+      {
+        "kind": "AnnotationQuery",
+        "spec": {
+          "query": {
+            "kind": "DataQuery",
+            "group": "datasource",
+            "version": "v0",
+            "datasource": {
+              "name": "grafana"
+            },
+            "spec": {}
+          },
+          "enable": true,
+          "hide": true,
+          "iconColor": "rgba(0, 211, 255, 1)",
+          "name": "Annotations & Alerts",
+          "builtIn": true,
+          "legacyOptions": {
+            "type": "dashboard"
+          }
+        }
+      }
+    ],
+    "cursorSync": "Crosshair",
+    "description": "Jobs do pg_cron de todos os clientes que falharam, que demoraram muito mais que o normal ou que pararam de rodar. Métrica cron_job_runs do pgwatch.",
+    "editable": true,
+    "links": [],
+    "liveNow": false,
+    "preload": false,
+    "tags": [
+      "pgwatch",
+      "feng"
+    ],
+    "timeSettings": {
+      "timezone": "browser",
+      "from": "now-30d",
+      "to": "now",
+      "autoRefresh": "",
+      "autoRefreshIntervals": [
+        "1h",
+        "6h",
+        "1d"
+      ],
+      "hideTimepicker": false,
+      "fiscalYearStartMonth": 0
+    },
+    "title": "9. Falhas e jobs instáveis",
+    "variables": [
+      {
+        "kind": "QueryVariable",
+        "spec": {
+          "name": "dbname",
+          "current": {
+            "text": [
+              "All"
+            ],
+            "value": [
+              "$__all"
+            ]
+          },
+          "label": "Cliente",
+          "description": "Clientes incluídos (todos por padrão). Só aparecem clientes com a cópia public.cron_job_run_details liberada para o pgwatch.",
+          "hide": "dontHide",
+          "refresh": "onDashboardLoad",
+          "skipUrlSync": false,
+          "query": {
+            "kind": "DataQuery",
+            "group": "grafana-postgresql-datasource",
+            "version": "v0",
+            "datasource": {
+              "name": "pgwatch-metrics"
+            },
+            "spec": {
+              "__legacyStringValue": "SELECT DISTINCT dbname FROM admin.all_distinct_dbname_metrics WHERE metric = 'cron_job_runs' ORDER BY 1;"
+            }
+          },
+          "regex": "",
+          "sort": "disabled",
+          "definition": "",
+          "options": [],
+          "multi": true,
+          "includeAll": true,
+          "allowCustomValue": true
+        }
+      }
+    ],
+    "elements": {
+      "panel-2": {
+        "kind": "Panel",
+        "spec": {
+          "id": 2,
+          "title": "Jobs que falharam",
+          "description": "Jobs com pelo menos uma execução com status failed no período, dos mais recorrentes para os menos.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "grafana-postgresql-datasource",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "pgwatch-metrics"
+                      },
+                      "spec": {
+                        "format": "table",
+                        "rawQuery": true,
+                        "rawSql": "with snap as (\n  select distinct on (dbname, tag_data->>'jobid', tag_data->>'hour')\n         dbname, tag_data->>'jobid' as jobid, tag_data->>'hour' as hour_tag, data, time\n  from cron_job_runs\n  where dbname = any(array[$dbname]::text[])  -- sem cliente na lista não quebra a query\n    and time >= $__timeFrom()::timestamptz - interval '4 hours'\n    and time <= $__timeTo()::timestamptz + interval '10 minutes'  -- folga: o fim do período é calculado antes da query\n  order by dbname, tag_data->>'jobid', tag_data->>'hour', time desc\n), jobs as (\n  select s.dbname, s.jobid,\n         s.data->>'jobname' as job,\n         to_timestamp((s.data->>'last_start_s')::float8) as last_start,\n         s.time >= max(s.time) over (partition by s.dbname) - interval '2 hours' as visto\n  from snap s\n  where s.hour_tag = 'atual'\n), hours as (\n  select s.dbname, s.jobid, s.hour_tag::timestamptz as hour,\n         (s.data->>'runs')::int8 as runs,\n         (s.data->>'failed')::int8 as failed,\n         (s.data->>'done')::int8 as done,\n         (s.data->>'total_s')::float8 as total_s,\n         (s.data->>'max_s')::float8 as max_s,\n         to_timestamp((s.data->>'last_failure_s')::float8) as last_failure,\n         s.data->>'last_error' as last_error\n  from snap s\n  where s.hour_tag <> 'atual'\n    and s.hour_tag::timestamptz >= $__timeFrom()\n    and s.hour_tag::timestamptz <  $__timeTo()\n), fail as (\n  select h.dbname, h.jobid,\n         sum(h.failed) as failed,\n         sum(h.runs) as runs,\n         sum(h.done) as done,\n         count(distinct (h.hour at time zone 'America/Sao_Paulo')::date) filter (where h.failed > 0) as fail_days,\n         max(h.last_failure) as last_failure,\n         (array_agg(h.last_error order by h.last_failure desc nulls last) filter (where h.failed > 0))[1] as last_error\n  from hours h\n  group by 1, 2\n), unstable as (\n  select h.dbname, h.jobid,\n         percentile_cont(0.5) within group (order by h.total_s / h.done) as typical_s,\n         max(h.max_s) as peak_s,\n         (array_agg(h.hour order by h.max_s desc nulls last))[1] as peak_hour,\n         sum(h.done) as runs\n  from hours h\n  where h.done > 0\n  group by 1, 2\n  having count(*) >= 5\n     and max(h.max_s) >= 60\n     and max(h.max_s) >= 3 * percentile_cont(0.5) within group (order by h.total_s / h.done)\n), gaps as (\n  select h.dbname, h.jobid,\n         extract(epoch from h.hour - lag(h.hour) over (partition by h.dbname, h.jobid order by h.hour)) / 3600 as gap_h\n  from hours h\n  where h.runs > 0\n), typical_gap as (\n  select dbname, jobid, percentile_cont(0.5) within group (order by gap_h) as gap_h, count(*) as n\n  from gaps\n  where gap_h is not null\n  group by 1, 2\n), last_run as (\n  select dbname, jobid, max(hour) as last_hour\n  from hours\n  where runs > 0\n  group by 1, 2\n), stopped as (\n  select j.dbname, j.jobid, j.job,\n         greatest(j.last_start, lr.last_hour) as last_run,\n         t.gap_h,\n         extract(epoch from $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour)) / 3600 as idle_h,\n         case when j.last_start < $__timeFrom() then 'Sem execução no período' else 'Atrasado' end as situacao\n  from jobs j\n  left join typical_gap t on t.dbname = j.dbname and t.jobid = j.jobid\n  left join last_run lr on lr.dbname = j.dbname and lr.jobid = j.jobid\n  where j.visto\n    and (j.last_start < $__timeFrom()  -- última execução vem da linha \"atual\" (lida na origem), não do histórico coletado\n         or (t.n >= 2\n             and $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour) > make_interval(secs => (2 * t.gap_h + 2) * 3600)))\n), names as (\n  select dbname, jobid, job from jobs\n)\nselect f.dbname as client,\n       coalesce(n.job, 'job ' || f.jobid) as job,\n       f.failed,\n       f.runs,\n       round(100.0 * f.failed / nullif(f.done, 0), 1) as fail_pct,\n       f.fail_days,\n       f.last_failure,\n       f.last_error\nfrom fail f\nleft join names n on n.dbname = f.dbname and n.jobid = f.jobid\nwhere f.failed > 0\norder by f.fail_days desc, f.failed desc",
+                        "editorMode": "code"
+                      }
+                    },
+                    "refId": "A",
+                    "hidden": false
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "table",
+            "version": "12.3.4",
+            "spec": {
+              "options": {
+                "cellHeight": "md",
+                "showHeader": true,
+                "enablePagination": false,
+                "footer": {
+                  "show": false,
+                  "reducer": [
+                    "sum"
+                  ],
+                  "countRows": false,
+                  "fields": ""
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "noValue": "Sem dados no período",
+                  "decimals": 1,
+                  "custom": {
+                    "align": "auto",
+                    "cellOptions": {
+                      "type": "auto"
+                    },
+                    "inspect": false,
+                    "filterable": true
+                  }
+                },
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "client"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Cliente"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 160
+                      },
+                      {
+                        "id": "mappings",
+                        "value": [
+                          {
+                            "type": "value",
+                            "options": {
+                              "BARCELONA PROD": {
+                                "color": "#FFD100",
+                                "index": 0
+                              },
+                              "BOTAFOGO PROD": {
+                                "color": "#000000",
+                                "index": 1
+                              },
+                              "FLAMENGO PROD": {
+                                "color": "#C8102E",
+                                "index": 2
+                              },
+                              "FLUMINENSE PROD": {
+                                "color": "#7A1F3D",
+                                "index": 3
+                              },
+                              "SPFC PROD": {
+                                "color": "#FFFFFF",
+                                "index": 4
+                              },
+                              "VASCO SE PROD": {
+                                "color": "#000000",
+                                "index": 5
+                              },
+                              "VASCO ST PROD": {
+                                "color": "#000000",
+                                "index": 6
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "color-background",
+                          "mode": "basic",
+                          "applyToRow": false
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "job"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Job"
+                      },
+                      {
+                        "id": "custom.minWidth",
+                        "value": 220
+                      },
+                      {
+                        "id": "custom.inspect",
+                        "value": true
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "failed"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Falhas"
+                      },
+                      {
+                        "id": "decimals",
+                        "value": 0
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 90
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "color-text"
+                        }
+                      },
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#E02F44"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "runs"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Execuções"
+                      },
+                      {
+                        "id": "decimals",
+                        "value": 0
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 100
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "fail_pct"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "% de falha"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "percent"
+                      },
+                      {
+                        "id": "min",
+                        "value": 0
+                      },
+                      {
+                        "id": "max",
+                        "value": 100
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 170
+                      },
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "continuous-YlRd"
+                        }
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "gauge",
+                          "mode": "gradient",
+                          "valueDisplayMode": "text"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "fail_days"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Dias com falha"
+                      },
+                      {
+                        "id": "decimals",
+                        "value": 0
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 120
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "color-background",
+                          "mode": "basic"
+                        }
+                      },
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "thresholds"
+                        }
+                      },
+                      {
+                        "id": "thresholds",
+                        "value": {
+                          "mode": "absolute",
+                          "steps": [
+                            {
+                              "value": null,
+                              "color": "#FF9830"
+                            },
+                            {
+                              "value": 3,
+                              "color": "#E02F44"
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "last_failure"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Última falha"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "dateTimeFromNow"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 130
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "last_error"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Último erro"
+                      },
+                      {
+                        "id": "custom.minWidth",
+                        "value": 260
+                      },
+                      {
+                        "id": "custom.inspect",
+                        "value": true
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "panel-3": {
+        "kind": "Panel",
+        "spec": {
+          "id": 3,
+          "title": "Falhas por dia",
+          "description": "Execuções com falha por dia, empilhadas por cliente.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "grafana-postgresql-datasource",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "pgwatch-metrics"
+                      },
+                      "spec": {
+                        "format": "time_series",
+                        "rawQuery": true,
+                        "rawSql": "with snap as (\n  select distinct on (dbname, tag_data->>'jobid', tag_data->>'hour')\n         dbname, tag_data->>'jobid' as jobid, tag_data->>'hour' as hour_tag, data, time\n  from cron_job_runs\n  where dbname = any(array[$dbname]::text[])  -- sem cliente na lista não quebra a query\n    and time >= $__timeFrom()::timestamptz - interval '4 hours'\n    and time <= $__timeTo()::timestamptz + interval '10 minutes'  -- folga: o fim do período é calculado antes da query\n  order by dbname, tag_data->>'jobid', tag_data->>'hour', time desc\n), jobs as (\n  select s.dbname, s.jobid,\n         s.data->>'jobname' as job,\n         to_timestamp((s.data->>'last_start_s')::float8) as last_start,\n         s.time >= max(s.time) over (partition by s.dbname) - interval '2 hours' as visto\n  from snap s\n  where s.hour_tag = 'atual'\n), hours as (\n  select s.dbname, s.jobid, s.hour_tag::timestamptz as hour,\n         (s.data->>'runs')::int8 as runs,\n         (s.data->>'failed')::int8 as failed,\n         (s.data->>'done')::int8 as done,\n         (s.data->>'total_s')::float8 as total_s,\n         (s.data->>'max_s')::float8 as max_s,\n         to_timestamp((s.data->>'last_failure_s')::float8) as last_failure,\n         s.data->>'last_error' as last_error\n  from snap s\n  where s.hour_tag <> 'atual'\n    and s.hour_tag::timestamptz >= $__timeFrom()\n    and s.hour_tag::timestamptz <  $__timeTo()\n), fail as (\n  select h.dbname, h.jobid,\n         sum(h.failed) as failed,\n         sum(h.runs) as runs,\n         sum(h.done) as done,\n         count(distinct (h.hour at time zone 'America/Sao_Paulo')::date) filter (where h.failed > 0) as fail_days,\n         max(h.last_failure) as last_failure,\n         (array_agg(h.last_error order by h.last_failure desc nulls last) filter (where h.failed > 0))[1] as last_error\n  from hours h\n  group by 1, 2\n), unstable as (\n  select h.dbname, h.jobid,\n         percentile_cont(0.5) within group (order by h.total_s / h.done) as typical_s,\n         max(h.max_s) as peak_s,\n         (array_agg(h.hour order by h.max_s desc nulls last))[1] as peak_hour,\n         sum(h.done) as runs\n  from hours h\n  where h.done > 0\n  group by 1, 2\n  having count(*) >= 5\n     and max(h.max_s) >= 60\n     and max(h.max_s) >= 3 * percentile_cont(0.5) within group (order by h.total_s / h.done)\n), gaps as (\n  select h.dbname, h.jobid,\n         extract(epoch from h.hour - lag(h.hour) over (partition by h.dbname, h.jobid order by h.hour)) / 3600 as gap_h\n  from hours h\n  where h.runs > 0\n), typical_gap as (\n  select dbname, jobid, percentile_cont(0.5) within group (order by gap_h) as gap_h, count(*) as n\n  from gaps\n  where gap_h is not null\n  group by 1, 2\n), last_run as (\n  select dbname, jobid, max(hour) as last_hour\n  from hours\n  where runs > 0\n  group by 1, 2\n), stopped as (\n  select j.dbname, j.jobid, j.job,\n         greatest(j.last_start, lr.last_hour) as last_run,\n         t.gap_h,\n         extract(epoch from $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour)) / 3600 as idle_h,\n         case when j.last_start < $__timeFrom() then 'Sem execução no período' else 'Atrasado' end as situacao\n  from jobs j\n  left join typical_gap t on t.dbname = j.dbname and t.jobid = j.jobid\n  left join last_run lr on lr.dbname = j.dbname and lr.jobid = j.jobid\n  where j.visto\n    and (j.last_start < $__timeFrom()  -- última execução vem da linha \"atual\" (lida na origem), não do histórico coletado\n         or (t.n >= 2\n             and $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour) > make_interval(secs => (2 * t.gap_h + 2) * 3600)))\n), names as (\n  select dbname, jobid, job from jobs\n)\nselect ((h.hour at time zone 'America/Sao_Paulo')::date::timestamp at time zone 'America/Sao_Paulo') as time,\n       h.dbname as metric,\n       sum(h.failed) as value\nfrom hours h\nwhere h.failed > 0\ngroup by 1, 2\norder by 1",
+                        "editorMode": "code"
+                      }
+                    },
+                    "refId": "A",
+                    "hidden": false
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "12.3.4",
+            "spec": {
+              "options": {
+                "legend": {
+                  "calcs": [],
+                  "displayMode": "list",
+                  "placement": "bottom",
+                  "showLegend": true
+                },
+                "tooltip": {
+                  "mode": "multi",
+                  "sort": "desc",
+                  "hideZeros": true
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "short",
+                  "noValue": "Sem dados no período",
+                  "color": {
+                    "mode": "palette-classic-by-name"
+                  },
+                  "custom": {
+                    "drawStyle": "bars",
+                    "lineInterpolation": "smooth",
+                    "lineWidth": 1,
+                    "fillOpacity": 85,
+                    "gradientMode": "none",
+                    "barAlignment": 0,
+                    "showPoints": "never",
+                    "spanNulls": false,
+                    "stacking": {
+                      "mode": "normal",
+                      "group": "A"
+                    },
+                    "axisPlacement": "auto",
+                    "axisSoftMin": 0,
+                    "axisBorderShow": false,
+                    "axisGridShow": true
+                  }
+                },
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "BARCELONA PROD"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#FFD100"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "BOTAFOGO PROD"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#BFBFBF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "FLAMENGO PROD"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#C8102E"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "FLUMINENSE PROD"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A3294F"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "SPFC PROD"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#FFFFFF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "VASCO SE PROD"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#6E6E6E"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "VASCO ST PROD"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#6E6E6E"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "panel-4": {
+        "kind": "Panel",
+        "spec": {
+          "id": 4,
+          "title": "Jobs com duração fora do normal",
+          "description": "Maior duração acima de 3× a duração típica do próprio job (e de 60 s).",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "grafana-postgresql-datasource",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "pgwatch-metrics"
+                      },
+                      "spec": {
+                        "format": "table",
+                        "rawQuery": true,
+                        "rawSql": "with snap as (\n  select distinct on (dbname, tag_data->>'jobid', tag_data->>'hour')\n         dbname, tag_data->>'jobid' as jobid, tag_data->>'hour' as hour_tag, data, time\n  from cron_job_runs\n  where dbname = any(array[$dbname]::text[])  -- sem cliente na lista não quebra a query\n    and time >= $__timeFrom()::timestamptz - interval '4 hours'\n    and time <= $__timeTo()::timestamptz + interval '10 minutes'  -- folga: o fim do período é calculado antes da query\n  order by dbname, tag_data->>'jobid', tag_data->>'hour', time desc\n), jobs as (\n  select s.dbname, s.jobid,\n         s.data->>'jobname' as job,\n         to_timestamp((s.data->>'last_start_s')::float8) as last_start,\n         s.time >= max(s.time) over (partition by s.dbname) - interval '2 hours' as visto\n  from snap s\n  where s.hour_tag = 'atual'\n), hours as (\n  select s.dbname, s.jobid, s.hour_tag::timestamptz as hour,\n         (s.data->>'runs')::int8 as runs,\n         (s.data->>'failed')::int8 as failed,\n         (s.data->>'done')::int8 as done,\n         (s.data->>'total_s')::float8 as total_s,\n         (s.data->>'max_s')::float8 as max_s,\n         to_timestamp((s.data->>'last_failure_s')::float8) as last_failure,\n         s.data->>'last_error' as last_error\n  from snap s\n  where s.hour_tag <> 'atual'\n    and s.hour_tag::timestamptz >= $__timeFrom()\n    and s.hour_tag::timestamptz <  $__timeTo()\n), fail as (\n  select h.dbname, h.jobid,\n         sum(h.failed) as failed,\n         sum(h.runs) as runs,\n         sum(h.done) as done,\n         count(distinct (h.hour at time zone 'America/Sao_Paulo')::date) filter (where h.failed > 0) as fail_days,\n         max(h.last_failure) as last_failure,\n         (array_agg(h.last_error order by h.last_failure desc nulls last) filter (where h.failed > 0))[1] as last_error\n  from hours h\n  group by 1, 2\n), unstable as (\n  select h.dbname, h.jobid,\n         percentile_cont(0.5) within group (order by h.total_s / h.done) as typical_s,\n         max(h.max_s) as peak_s,\n         (array_agg(h.hour order by h.max_s desc nulls last))[1] as peak_hour,\n         sum(h.done) as runs\n  from hours h\n  where h.done > 0\n  group by 1, 2\n  having count(*) >= 5\n     and max(h.max_s) >= 60\n     and max(h.max_s) >= 3 * percentile_cont(0.5) within group (order by h.total_s / h.done)\n), gaps as (\n  select h.dbname, h.jobid,\n         extract(epoch from h.hour - lag(h.hour) over (partition by h.dbname, h.jobid order by h.hour)) / 3600 as gap_h\n  from hours h\n  where h.runs > 0\n), typical_gap as (\n  select dbname, jobid, percentile_cont(0.5) within group (order by gap_h) as gap_h, count(*) as n\n  from gaps\n  where gap_h is not null\n  group by 1, 2\n), last_run as (\n  select dbname, jobid, max(hour) as last_hour\n  from hours\n  where runs > 0\n  group by 1, 2\n), stopped as (\n  select j.dbname, j.jobid, j.job,\n         greatest(j.last_start, lr.last_hour) as last_run,\n         t.gap_h,\n         extract(epoch from $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour)) / 3600 as idle_h,\n         case when j.last_start < $__timeFrom() then 'Sem execução no período' else 'Atrasado' end as situacao\n  from jobs j\n  left join typical_gap t on t.dbname = j.dbname and t.jobid = j.jobid\n  left join last_run lr on lr.dbname = j.dbname and lr.jobid = j.jobid\n  where j.visto\n    and (j.last_start < $__timeFrom()  -- última execução vem da linha \"atual\" (lida na origem), não do histórico coletado\n         or (t.n >= 2\n             and $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour) > make_interval(secs => (2 * t.gap_h + 2) * 3600)))\n), names as (\n  select dbname, jobid, job from jobs\n)\nselect u.dbname as client,\n       coalesce(n.job, 'job ' || u.jobid) as job,\n       u.typical_s,\n       u.peak_s,\n       round((u.peak_s / nullif(u.typical_s, 0))::numeric, 1) as times_typical,\n       u.peak_hour,\n       u.runs\nfrom unstable u\nleft join names n on n.dbname = u.dbname and n.jobid = u.jobid\norder by u.peak_s / nullif(u.typical_s, 0) desc nulls first",
+                        "editorMode": "code"
+                      }
+                    },
+                    "refId": "A",
+                    "hidden": false
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "table",
+            "version": "12.3.4",
+            "spec": {
+              "options": {
+                "cellHeight": "md",
+                "showHeader": true,
+                "enablePagination": false,
+                "footer": {
+                  "show": false,
+                  "reducer": [
+                    "sum"
+                  ],
+                  "countRows": false,
+                  "fields": ""
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "noValue": "Sem dados no período",
+                  "decimals": 1,
+                  "custom": {
+                    "align": "auto",
+                    "cellOptions": {
+                      "type": "auto"
+                    },
+                    "inspect": false,
+                    "filterable": true
+                  }
+                },
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "client"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Cliente"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 160
+                      },
+                      {
+                        "id": "mappings",
+                        "value": [
+                          {
+                            "type": "value",
+                            "options": {
+                              "BARCELONA PROD": {
+                                "color": "#FFD100",
+                                "index": 0
+                              },
+                              "BOTAFOGO PROD": {
+                                "color": "#000000",
+                                "index": 1
+                              },
+                              "FLAMENGO PROD": {
+                                "color": "#C8102E",
+                                "index": 2
+                              },
+                              "FLUMINENSE PROD": {
+                                "color": "#7A1F3D",
+                                "index": 3
+                              },
+                              "SPFC PROD": {
+                                "color": "#FFFFFF",
+                                "index": 4
+                              },
+                              "VASCO SE PROD": {
+                                "color": "#000000",
+                                "index": 5
+                              },
+                              "VASCO ST PROD": {
+                                "color": "#000000",
+                                "index": 6
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "color-background",
+                          "mode": "basic",
+                          "applyToRow": false
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "job"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Job"
+                      },
+                      {
+                        "id": "custom.minWidth",
+                        "value": 220
+                      },
+                      {
+                        "id": "custom.inspect",
+                        "value": true
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "typical_s"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Duração típica"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "s"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 130
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "peak_s"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Maior duração"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "s"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 130
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "color-text"
+                        }
+                      },
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#FF9830"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "times_typical"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Vezes a típica"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "suffix:×"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 130
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "color-text"
+                        }
+                      },
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "thresholds"
+                        }
+                      },
+                      {
+                        "id": "thresholds",
+                        "value": {
+                          "mode": "absolute",
+                          "steps": [
+                            {
+                              "value": null,
+                              "color": "#FF9830"
+                            },
+                            {
+                              "value": 10,
+                              "color": "#E02F44"
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "peak_hour"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Quando"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "dateTimeFromNow"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 130
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "runs"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Execuções"
+                      },
+                      {
+                        "id": "decimals",
+                        "value": 0
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 100
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "panel-5": {
+        "kind": "Panel",
+        "spec": {
+          "id": 5,
+          "title": "Maior duração por hora",
+          "description": "Maior duração de cada hora, só dos jobs com duração fora do normal (cliente · job).",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "grafana-postgresql-datasource",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "pgwatch-metrics"
+                      },
+                      "spec": {
+                        "format": "time_series",
+                        "rawQuery": true,
+                        "rawSql": "with snap as (\n  select distinct on (dbname, tag_data->>'jobid', tag_data->>'hour')\n         dbname, tag_data->>'jobid' as jobid, tag_data->>'hour' as hour_tag, data, time\n  from cron_job_runs\n  where dbname = any(array[$dbname]::text[])  -- sem cliente na lista não quebra a query\n    and time >= $__timeFrom()::timestamptz - interval '4 hours'\n    and time <= $__timeTo()::timestamptz + interval '10 minutes'  -- folga: o fim do período é calculado antes da query\n  order by dbname, tag_data->>'jobid', tag_data->>'hour', time desc\n), jobs as (\n  select s.dbname, s.jobid,\n         s.data->>'jobname' as job,\n         to_timestamp((s.data->>'last_start_s')::float8) as last_start,\n         s.time >= max(s.time) over (partition by s.dbname) - interval '2 hours' as visto\n  from snap s\n  where s.hour_tag = 'atual'\n), hours as (\n  select s.dbname, s.jobid, s.hour_tag::timestamptz as hour,\n         (s.data->>'runs')::int8 as runs,\n         (s.data->>'failed')::int8 as failed,\n         (s.data->>'done')::int8 as done,\n         (s.data->>'total_s')::float8 as total_s,\n         (s.data->>'max_s')::float8 as max_s,\n         to_timestamp((s.data->>'last_failure_s')::float8) as last_failure,\n         s.data->>'last_error' as last_error\n  from snap s\n  where s.hour_tag <> 'atual'\n    and s.hour_tag::timestamptz >= $__timeFrom()\n    and s.hour_tag::timestamptz <  $__timeTo()\n), fail as (\n  select h.dbname, h.jobid,\n         sum(h.failed) as failed,\n         sum(h.runs) as runs,\n         sum(h.done) as done,\n         count(distinct (h.hour at time zone 'America/Sao_Paulo')::date) filter (where h.failed > 0) as fail_days,\n         max(h.last_failure) as last_failure,\n         (array_agg(h.last_error order by h.last_failure desc nulls last) filter (where h.failed > 0))[1] as last_error\n  from hours h\n  group by 1, 2\n), unstable as (\n  select h.dbname, h.jobid,\n         percentile_cont(0.5) within group (order by h.total_s / h.done) as typical_s,\n         max(h.max_s) as peak_s,\n         (array_agg(h.hour order by h.max_s desc nulls last))[1] as peak_hour,\n         sum(h.done) as runs\n  from hours h\n  where h.done > 0\n  group by 1, 2\n  having count(*) >= 5\n     and max(h.max_s) >= 60\n     and max(h.max_s) >= 3 * percentile_cont(0.5) within group (order by h.total_s / h.done)\n), gaps as (\n  select h.dbname, h.jobid,\n         extract(epoch from h.hour - lag(h.hour) over (partition by h.dbname, h.jobid order by h.hour)) / 3600 as gap_h\n  from hours h\n  where h.runs > 0\n), typical_gap as (\n  select dbname, jobid, percentile_cont(0.5) within group (order by gap_h) as gap_h, count(*) as n\n  from gaps\n  where gap_h is not null\n  group by 1, 2\n), last_run as (\n  select dbname, jobid, max(hour) as last_hour\n  from hours\n  where runs > 0\n  group by 1, 2\n), stopped as (\n  select j.dbname, j.jobid, j.job,\n         greatest(j.last_start, lr.last_hour) as last_run,\n         t.gap_h,\n         extract(epoch from $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour)) / 3600 as idle_h,\n         case when j.last_start < $__timeFrom() then 'Sem execução no período' else 'Atrasado' end as situacao\n  from jobs j\n  left join typical_gap t on t.dbname = j.dbname and t.jobid = j.jobid\n  left join last_run lr on lr.dbname = j.dbname and lr.jobid = j.jobid\n  where j.visto\n    and (j.last_start < $__timeFrom()  -- última execução vem da linha \"atual\" (lida na origem), não do histórico coletado\n         or (t.n >= 2\n             and $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour) > make_interval(secs => (2 * t.gap_h + 2) * 3600)))\n), names as (\n  select dbname, jobid, job from jobs\n)\nselect h.hour as time,\n       h.dbname || ' · ' || coalesce(n.job, 'job ' || h.jobid) as metric,\n       h.max_s as value\nfrom hours h\njoin unstable u on u.dbname = h.dbname and u.jobid = h.jobid\nleft join names n on n.dbname = h.dbname and n.jobid = h.jobid\nwhere h.done > 0\norder by 1",
+                        "editorMode": "code"
+                      }
+                    },
+                    "refId": "A",
+                    "hidden": false
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "12.3.4",
+            "spec": {
+              "options": {
+                "legend": {
+                  "calcs": [],
+                  "displayMode": "list",
+                  "placement": "bottom",
+                  "showLegend": true
+                },
+                "tooltip": {
+                  "mode": "multi",
+                  "sort": "desc",
+                  "hideZeros": true
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "s",
+                  "noValue": "Sem dados no período",
+                  "color": {
+                    "mode": "palette-classic-by-name"
+                  },
+                  "custom": {
+                    "drawStyle": "line",
+                    "lineInterpolation": "smooth",
+                    "lineWidth": 2,
+                    "fillOpacity": 8,
+                    "gradientMode": "opacity",
+                    "barAlignment": 0,
+                    "showPoints": "auto",
+                    "spanNulls": false,
+                    "stacking": {
+                      "mode": "none",
+                      "group": "A"
+                    },
+                    "axisPlacement": "auto",
+                    "axisSoftMin": 0,
+                    "axisBorderShow": false,
+                    "axisGridShow": true
+                  }
+                },
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "^BARCELONA PROD · .*"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#FFD100"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "^BOTAFOGO PROD · .*"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#BFBFBF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "^FLAMENGO PROD · .*"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#C8102E"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "^FLUMINENSE PROD · .*"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A3294F"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "^SPFC PROD · .*"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#FFFFFF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "^VASCO SE PROD · .*"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#6E6E6E"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "^VASCO ST PROD · .*"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#6E6E6E"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "panel-6": {
+        "kind": "Panel",
+        "spec": {
+          "id": 6,
+          "title": "Jobs que pararam de rodar",
+          "description": "Jobs atrasados em relação ao próprio intervalo de execução, ou sem nenhuma execução no período.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "grafana-postgresql-datasource",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "pgwatch-metrics"
+                      },
+                      "spec": {
+                        "format": "table",
+                        "rawQuery": true,
+                        "rawSql": "with snap as (\n  select distinct on (dbname, tag_data->>'jobid', tag_data->>'hour')\n         dbname, tag_data->>'jobid' as jobid, tag_data->>'hour' as hour_tag, data, time\n  from cron_job_runs\n  where dbname = any(array[$dbname]::text[])  -- sem cliente na lista não quebra a query\n    and time >= $__timeFrom()::timestamptz - interval '4 hours'\n    and time <= $__timeTo()::timestamptz + interval '10 minutes'  -- folga: o fim do período é calculado antes da query\n  order by dbname, tag_data->>'jobid', tag_data->>'hour', time desc\n), jobs as (\n  select s.dbname, s.jobid,\n         s.data->>'jobname' as job,\n         to_timestamp((s.data->>'last_start_s')::float8) as last_start,\n         s.time >= max(s.time) over (partition by s.dbname) - interval '2 hours' as visto\n  from snap s\n  where s.hour_tag = 'atual'\n), hours as (\n  select s.dbname, s.jobid, s.hour_tag::timestamptz as hour,\n         (s.data->>'runs')::int8 as runs,\n         (s.data->>'failed')::int8 as failed,\n         (s.data->>'done')::int8 as done,\n         (s.data->>'total_s')::float8 as total_s,\n         (s.data->>'max_s')::float8 as max_s,\n         to_timestamp((s.data->>'last_failure_s')::float8) as last_failure,\n         s.data->>'last_error' as last_error\n  from snap s\n  where s.hour_tag <> 'atual'\n    and s.hour_tag::timestamptz >= $__timeFrom()\n    and s.hour_tag::timestamptz <  $__timeTo()\n), fail as (\n  select h.dbname, h.jobid,\n         sum(h.failed) as failed,\n         sum(h.runs) as runs,\n         sum(h.done) as done,\n         count(distinct (h.hour at time zone 'America/Sao_Paulo')::date) filter (where h.failed > 0) as fail_days,\n         max(h.last_failure) as last_failure,\n         (array_agg(h.last_error order by h.last_failure desc nulls last) filter (where h.failed > 0))[1] as last_error\n  from hours h\n  group by 1, 2\n), unstable as (\n  select h.dbname, h.jobid,\n         percentile_cont(0.5) within group (order by h.total_s / h.done) as typical_s,\n         max(h.max_s) as peak_s,\n         (array_agg(h.hour order by h.max_s desc nulls last))[1] as peak_hour,\n         sum(h.done) as runs\n  from hours h\n  where h.done > 0\n  group by 1, 2\n  having count(*) >= 5\n     and max(h.max_s) >= 60\n     and max(h.max_s) >= 3 * percentile_cont(0.5) within group (order by h.total_s / h.done)\n), gaps as (\n  select h.dbname, h.jobid,\n         extract(epoch from h.hour - lag(h.hour) over (partition by h.dbname, h.jobid order by h.hour)) / 3600 as gap_h\n  from hours h\n  where h.runs > 0\n), typical_gap as (\n  select dbname, jobid, percentile_cont(0.5) within group (order by gap_h) as gap_h, count(*) as n\n  from gaps\n  where gap_h is not null\n  group by 1, 2\n), last_run as (\n  select dbname, jobid, max(hour) as last_hour\n  from hours\n  where runs > 0\n  group by 1, 2\n), stopped as (\n  select j.dbname, j.jobid, j.job,\n         greatest(j.last_start, lr.last_hour) as last_run,\n         t.gap_h,\n         extract(epoch from $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour)) / 3600 as idle_h,\n         case when j.last_start < $__timeFrom() then 'Sem execução no período' else 'Atrasado' end as situacao\n  from jobs j\n  left join typical_gap t on t.dbname = j.dbname and t.jobid = j.jobid\n  left join last_run lr on lr.dbname = j.dbname and lr.jobid = j.jobid\n  where j.visto\n    and (j.last_start < $__timeFrom()  -- última execução vem da linha \"atual\" (lida na origem), não do histórico coletado\n         or (t.n >= 2\n             and $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour) > make_interval(secs => (2 * t.gap_h + 2) * 3600)))\n), names as (\n  select dbname, jobid, job from jobs\n)\nselect s.dbname as client,\n       coalesce(s.job, 'job ' || s.jobid) as job,\n       s.situacao,\n       s.last_run,\n       round(s.gap_h::numeric, 1) as gap_h,\n       round(s.idle_h::numeric, 1) as idle_h\nfrom stopped s\norder by s.situacao, s.idle_h desc nulls first",
+                        "editorMode": "code"
+                      }
+                    },
+                    "refId": "A",
+                    "hidden": false
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "table",
+            "version": "12.3.4",
+            "spec": {
+              "options": {
+                "cellHeight": "md",
+                "showHeader": true,
+                "enablePagination": false,
+                "footer": {
+                  "show": false,
+                  "reducer": [
+                    "sum"
+                  ],
+                  "countRows": false,
+                  "fields": ""
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "noValue": "Sem dados no período",
+                  "decimals": 1,
+                  "custom": {
+                    "align": "auto",
+                    "cellOptions": {
+                      "type": "auto"
+                    },
+                    "inspect": false,
+                    "filterable": true
+                  }
+                },
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "client"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Cliente"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 160
+                      },
+                      {
+                        "id": "mappings",
+                        "value": [
+                          {
+                            "type": "value",
+                            "options": {
+                              "BARCELONA PROD": {
+                                "color": "#FFD100",
+                                "index": 0
+                              },
+                              "BOTAFOGO PROD": {
+                                "color": "#000000",
+                                "index": 1
+                              },
+                              "FLAMENGO PROD": {
+                                "color": "#C8102E",
+                                "index": 2
+                              },
+                              "FLUMINENSE PROD": {
+                                "color": "#7A1F3D",
+                                "index": 3
+                              },
+                              "SPFC PROD": {
+                                "color": "#FFFFFF",
+                                "index": 4
+                              },
+                              "VASCO SE PROD": {
+                                "color": "#000000",
+                                "index": 5
+                              },
+                              "VASCO ST PROD": {
+                                "color": "#000000",
+                                "index": 6
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "color-background",
+                          "mode": "basic",
+                          "applyToRow": false
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "job"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Job"
+                      },
+                      {
+                        "id": "custom.minWidth",
+                        "value": 220
+                      },
+                      {
+                        "id": "custom.inspect",
+                        "value": true
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "situacao"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Situação"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 200
+                      },
+                      {
+                        "id": "mappings",
+                        "value": [
+                          {
+                            "type": "value",
+                            "options": {
+                              "Atrasado": {
+                                "color": "#E02F44",
+                                "index": 0
+                              },
+                              "Sem execução no período": {
+                                "color": "#FF9830",
+                                "index": 1
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "color-background",
+                          "mode": "basic"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "last_run"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Última execução"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "dateTimeFromNow"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 150
+                      },
+                      {
+                        "id": "noValue",
+                        "value": "—"
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "gap_h"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Costuma rodar a cada"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "h"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 170
+                      },
+                      {
+                        "id": "noValue",
+                        "value": "—"
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "idle_h"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Sem rodar há"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "h"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 130
+                      },
+                      {
+                        "id": "noValue",
+                        "value": "—"
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "color-text"
+                        }
+                      },
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#E02F44"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "panel-7": {
+        "kind": "Panel",
+        "spec": {
+          "id": 7,
+          "title": "",
+          "description": "",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "text",
+            "version": "12.3.4",
+            "spec": {
+              "options": {
+                "mode": "markdown",
+                "content": "**O que mostra:** os jobs do `pg_cron` de todos os clientes que falharam, que demoraram muito mais que o normal ou que pararam de rodar no período (últimos 30 dias por padrão). Verde nos cards = nada a olhar; cinza com \"—\" = sem dados (coleta parada ou cliente sem a métrica).\n\n**Falhas recorrentes:** jobs com pelo menos uma execução com status *failed*. *Dias com falha* mostra se é algo pontual (1 dia) ou recorrente (3 dias ou mais, em vermelho). Passe o mouse em *Último erro* para ver a mensagem inteira.\n\n**Duração instável:** a duração típica é a mediana das durações médias por hora. O job aparece quando a maior duração passou de 3× a típica e de 60 s. Precisa de pelo menos 5 horas com execução.\n\n**Jobs parados:** jobs que não rodam há mais de 2× o intervalo de costume + 2 h (*Atrasado*), ou que rodaram nos últimos 40 dias mas não no período (*Sem execução no período*; jobs mensais podem aparecer aqui). Um job desativado de propósito também aparece, porque a cópia não tem o `cron.job`.\n\n**Job:** nome do procedimento que o comando chama (ex.: `job.split_base_log`); o comando inteiro não é guardado.\n\nDados: métrica `cron_job_runs` do pgwatch, coletada a cada 1 h da cópia `public.cron_job_run_details` de cada cliente (o pg_cron roda num database separado). A role `pgwatch` precisa de SELECT nela (`tools/grant-cron-monitor.sql`); cliente sem a tabela ou sem o GRANT não aparece.",
+                "code": {
+                  "language": "plaintext",
+                  "showLineNumbers": false,
+                  "showMiniMap": false
+                }
+              },
+              "fieldConfig": {
+                "defaults": {},
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-11": {
+        "kind": "Panel",
+        "spec": {
+          "id": 11,
+          "title": "Jobs monitorados",
+          "description": "Jobs vistos na última coleta de cada cliente.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "grafana-postgresql-datasource",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "pgwatch-metrics"
+                      },
+                      "spec": {
+                        "format": "table",
+                        "rawQuery": true,
+                        "rawSql": "with snap as (\n  select distinct on (dbname, tag_data->>'jobid', tag_data->>'hour')\n         dbname, tag_data->>'jobid' as jobid, tag_data->>'hour' as hour_tag, data, time\n  from cron_job_runs\n  where dbname = any(array[$dbname]::text[])  -- sem cliente na lista não quebra a query\n    and time >= $__timeFrom()::timestamptz - interval '4 hours'\n    and time <= $__timeTo()::timestamptz + interval '10 minutes'  -- folga: o fim do período é calculado antes da query\n  order by dbname, tag_data->>'jobid', tag_data->>'hour', time desc\n), jobs as (\n  select s.dbname, s.jobid,\n         s.data->>'jobname' as job,\n         to_timestamp((s.data->>'last_start_s')::float8) as last_start,\n         s.time >= max(s.time) over (partition by s.dbname) - interval '2 hours' as visto\n  from snap s\n  where s.hour_tag = 'atual'\n), hours as (\n  select s.dbname, s.jobid, s.hour_tag::timestamptz as hour,\n         (s.data->>'runs')::int8 as runs,\n         (s.data->>'failed')::int8 as failed,\n         (s.data->>'done')::int8 as done,\n         (s.data->>'total_s')::float8 as total_s,\n         (s.data->>'max_s')::float8 as max_s,\n         to_timestamp((s.data->>'last_failure_s')::float8) as last_failure,\n         s.data->>'last_error' as last_error\n  from snap s\n  where s.hour_tag <> 'atual'\n    and s.hour_tag::timestamptz >= $__timeFrom()\n    and s.hour_tag::timestamptz <  $__timeTo()\n), fail as (\n  select h.dbname, h.jobid,\n         sum(h.failed) as failed,\n         sum(h.runs) as runs,\n         sum(h.done) as done,\n         count(distinct (h.hour at time zone 'America/Sao_Paulo')::date) filter (where h.failed > 0) as fail_days,\n         max(h.last_failure) as last_failure,\n         (array_agg(h.last_error order by h.last_failure desc nulls last) filter (where h.failed > 0))[1] as last_error\n  from hours h\n  group by 1, 2\n), unstable as (\n  select h.dbname, h.jobid,\n         percentile_cont(0.5) within group (order by h.total_s / h.done) as typical_s,\n         max(h.max_s) as peak_s,\n         (array_agg(h.hour order by h.max_s desc nulls last))[1] as peak_hour,\n         sum(h.done) as runs\n  from hours h\n  where h.done > 0\n  group by 1, 2\n  having count(*) >= 5\n     and max(h.max_s) >= 60\n     and max(h.max_s) >= 3 * percentile_cont(0.5) within group (order by h.total_s / h.done)\n), gaps as (\n  select h.dbname, h.jobid,\n         extract(epoch from h.hour - lag(h.hour) over (partition by h.dbname, h.jobid order by h.hour)) / 3600 as gap_h\n  from hours h\n  where h.runs > 0\n), typical_gap as (\n  select dbname, jobid, percentile_cont(0.5) within group (order by gap_h) as gap_h, count(*) as n\n  from gaps\n  where gap_h is not null\n  group by 1, 2\n), last_run as (\n  select dbname, jobid, max(hour) as last_hour\n  from hours\n  where runs > 0\n  group by 1, 2\n), stopped as (\n  select j.dbname, j.jobid, j.job,\n         greatest(j.last_start, lr.last_hour) as last_run,\n         t.gap_h,\n         extract(epoch from $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour)) / 3600 as idle_h,\n         case when j.last_start < $__timeFrom() then 'Sem execução no período' else 'Atrasado' end as situacao\n  from jobs j\n  left join typical_gap t on t.dbname = j.dbname and t.jobid = j.jobid\n  left join last_run lr on lr.dbname = j.dbname and lr.jobid = j.jobid\n  where j.visto\n    and (j.last_start < $__timeFrom()  -- última execução vem da linha \"atual\" (lida na origem), não do histórico coletado\n         or (t.n >= 2\n             and $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour) > make_interval(secs => (2 * t.gap_h + 2) * 3600)))\n), names as (\n  select dbname, jobid, job from jobs\n)\nselect (select count(*) from jobs where visto) as monitored,\n       (select count(*) from fail where failed > 0) as jobs_failed,\n       (select coalesce(sum(failed), 0) from fail) as failed_runs,\n       (select round(100 * (1 - sum(failed)::numeric / nullif(sum(done), 0)), 2) from fail) as success_pct,\n       (select count(*) from unstable) as jobs_unstable,\n       (select count(*) from stopped) as jobs_stopped",
+                        "editorMode": "code"
+                      }
+                    },
+                    "refId": "A",
+                    "hidden": false
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "12.3.4",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "values": false,
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": "/^monitored$/"
+                },
+                "orientation": "auto",
+                "textMode": "value",
+                "wideLayout": true,
+                "colorMode": "background_solid",
+                "graphMode": "none",
+                "justifyMode": "center",
+                "showPercentChange": false
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "decimals": 0,
+                  "unit": "short",
+                  "noValue": "—",
+                  "color": {
+                    "mode": "thresholds"
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": null,
+                        "color": "#2C3235"
+                      }
+                    ]
+                  }
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-12": {
+        "kind": "Panel",
+        "spec": {
+          "id": 12,
+          "title": "Jobs com falha",
+          "description": "Jobs com pelo menos uma execução failed no período.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "grafana-postgresql-datasource",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "pgwatch-metrics"
+                      },
+                      "spec": {
+                        "format": "table",
+                        "rawQuery": true,
+                        "rawSql": "with snap as (\n  select distinct on (dbname, tag_data->>'jobid', tag_data->>'hour')\n         dbname, tag_data->>'jobid' as jobid, tag_data->>'hour' as hour_tag, data, time\n  from cron_job_runs\n  where dbname = any(array[$dbname]::text[])  -- sem cliente na lista não quebra a query\n    and time >= $__timeFrom()::timestamptz - interval '4 hours'\n    and time <= $__timeTo()::timestamptz + interval '10 minutes'  -- folga: o fim do período é calculado antes da query\n  order by dbname, tag_data->>'jobid', tag_data->>'hour', time desc\n), jobs as (\n  select s.dbname, s.jobid,\n         s.data->>'jobname' as job,\n         to_timestamp((s.data->>'last_start_s')::float8) as last_start,\n         s.time >= max(s.time) over (partition by s.dbname) - interval '2 hours' as visto\n  from snap s\n  where s.hour_tag = 'atual'\n), hours as (\n  select s.dbname, s.jobid, s.hour_tag::timestamptz as hour,\n         (s.data->>'runs')::int8 as runs,\n         (s.data->>'failed')::int8 as failed,\n         (s.data->>'done')::int8 as done,\n         (s.data->>'total_s')::float8 as total_s,\n         (s.data->>'max_s')::float8 as max_s,\n         to_timestamp((s.data->>'last_failure_s')::float8) as last_failure,\n         s.data->>'last_error' as last_error\n  from snap s\n  where s.hour_tag <> 'atual'\n    and s.hour_tag::timestamptz >= $__timeFrom()\n    and s.hour_tag::timestamptz <  $__timeTo()\n), fail as (\n  select h.dbname, h.jobid,\n         sum(h.failed) as failed,\n         sum(h.runs) as runs,\n         sum(h.done) as done,\n         count(distinct (h.hour at time zone 'America/Sao_Paulo')::date) filter (where h.failed > 0) as fail_days,\n         max(h.last_failure) as last_failure,\n         (array_agg(h.last_error order by h.last_failure desc nulls last) filter (where h.failed > 0))[1] as last_error\n  from hours h\n  group by 1, 2\n), unstable as (\n  select h.dbname, h.jobid,\n         percentile_cont(0.5) within group (order by h.total_s / h.done) as typical_s,\n         max(h.max_s) as peak_s,\n         (array_agg(h.hour order by h.max_s desc nulls last))[1] as peak_hour,\n         sum(h.done) as runs\n  from hours h\n  where h.done > 0\n  group by 1, 2\n  having count(*) >= 5\n     and max(h.max_s) >= 60\n     and max(h.max_s) >= 3 * percentile_cont(0.5) within group (order by h.total_s / h.done)\n), gaps as (\n  select h.dbname, h.jobid,\n         extract(epoch from h.hour - lag(h.hour) over (partition by h.dbname, h.jobid order by h.hour)) / 3600 as gap_h\n  from hours h\n  where h.runs > 0\n), typical_gap as (\n  select dbname, jobid, percentile_cont(0.5) within group (order by gap_h) as gap_h, count(*) as n\n  from gaps\n  where gap_h is not null\n  group by 1, 2\n), last_run as (\n  select dbname, jobid, max(hour) as last_hour\n  from hours\n  where runs > 0\n  group by 1, 2\n), stopped as (\n  select j.dbname, j.jobid, j.job,\n         greatest(j.last_start, lr.last_hour) as last_run,\n         t.gap_h,\n         extract(epoch from $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour)) / 3600 as idle_h,\n         case when j.last_start < $__timeFrom() then 'Sem execução no período' else 'Atrasado' end as situacao\n  from jobs j\n  left join typical_gap t on t.dbname = j.dbname and t.jobid = j.jobid\n  left join last_run lr on lr.dbname = j.dbname and lr.jobid = j.jobid\n  where j.visto\n    and (j.last_start < $__timeFrom()  -- última execução vem da linha \"atual\" (lida na origem), não do histórico coletado\n         or (t.n >= 2\n             and $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour) > make_interval(secs => (2 * t.gap_h + 2) * 3600)))\n), names as (\n  select dbname, jobid, job from jobs\n)\nselect (select count(*) from jobs where visto) as monitored,\n       (select count(*) from fail where failed > 0) as jobs_failed,\n       (select coalesce(sum(failed), 0) from fail) as failed_runs,\n       (select round(100 * (1 - sum(failed)::numeric / nullif(sum(done), 0)), 2) from fail) as success_pct,\n       (select count(*) from unstable) as jobs_unstable,\n       (select count(*) from stopped) as jobs_stopped",
+                        "editorMode": "code"
+                      }
+                    },
+                    "refId": "A",
+                    "hidden": false
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "12.3.4",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "values": false,
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": "/^jobs_failed$/"
+                },
+                "orientation": "auto",
+                "textMode": "value",
+                "wideLayout": true,
+                "colorMode": "background_solid",
+                "graphMode": "none",
+                "justifyMode": "center",
+                "showPercentChange": false
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "decimals": 0,
+                  "unit": "short",
+                  "noValue": "—",
+                  "color": {
+                    "mode": "thresholds"
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": null,
+                        "color": "#2C3235"
+                      },
+                      {
+                        "value": 0,
+                        "color": "#56A64B"
+                      },
+                      {
+                        "value": 1,
+                        "color": "#E02F44"
+                      }
+                    ]
+                  }
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-13": {
+        "kind": "Panel",
+        "spec": {
+          "id": 13,
+          "title": "Execuções com falha",
+          "description": "Total de execuções com status failed no período.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "grafana-postgresql-datasource",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "pgwatch-metrics"
+                      },
+                      "spec": {
+                        "format": "table",
+                        "rawQuery": true,
+                        "rawSql": "with snap as (\n  select distinct on (dbname, tag_data->>'jobid', tag_data->>'hour')\n         dbname, tag_data->>'jobid' as jobid, tag_data->>'hour' as hour_tag, data, time\n  from cron_job_runs\n  where dbname = any(array[$dbname]::text[])  -- sem cliente na lista não quebra a query\n    and time >= $__timeFrom()::timestamptz - interval '4 hours'\n    and time <= $__timeTo()::timestamptz + interval '10 minutes'  -- folga: o fim do período é calculado antes da query\n  order by dbname, tag_data->>'jobid', tag_data->>'hour', time desc\n), jobs as (\n  select s.dbname, s.jobid,\n         s.data->>'jobname' as job,\n         to_timestamp((s.data->>'last_start_s')::float8) as last_start,\n         s.time >= max(s.time) over (partition by s.dbname) - interval '2 hours' as visto\n  from snap s\n  where s.hour_tag = 'atual'\n), hours as (\n  select s.dbname, s.jobid, s.hour_tag::timestamptz as hour,\n         (s.data->>'runs')::int8 as runs,\n         (s.data->>'failed')::int8 as failed,\n         (s.data->>'done')::int8 as done,\n         (s.data->>'total_s')::float8 as total_s,\n         (s.data->>'max_s')::float8 as max_s,\n         to_timestamp((s.data->>'last_failure_s')::float8) as last_failure,\n         s.data->>'last_error' as last_error\n  from snap s\n  where s.hour_tag <> 'atual'\n    and s.hour_tag::timestamptz >= $__timeFrom()\n    and s.hour_tag::timestamptz <  $__timeTo()\n), fail as (\n  select h.dbname, h.jobid,\n         sum(h.failed) as failed,\n         sum(h.runs) as runs,\n         sum(h.done) as done,\n         count(distinct (h.hour at time zone 'America/Sao_Paulo')::date) filter (where h.failed > 0) as fail_days,\n         max(h.last_failure) as last_failure,\n         (array_agg(h.last_error order by h.last_failure desc nulls last) filter (where h.failed > 0))[1] as last_error\n  from hours h\n  group by 1, 2\n), unstable as (\n  select h.dbname, h.jobid,\n         percentile_cont(0.5) within group (order by h.total_s / h.done) as typical_s,\n         max(h.max_s) as peak_s,\n         (array_agg(h.hour order by h.max_s desc nulls last))[1] as peak_hour,\n         sum(h.done) as runs\n  from hours h\n  where h.done > 0\n  group by 1, 2\n  having count(*) >= 5\n     and max(h.max_s) >= 60\n     and max(h.max_s) >= 3 * percentile_cont(0.5) within group (order by h.total_s / h.done)\n), gaps as (\n  select h.dbname, h.jobid,\n         extract(epoch from h.hour - lag(h.hour) over (partition by h.dbname, h.jobid order by h.hour)) / 3600 as gap_h\n  from hours h\n  where h.runs > 0\n), typical_gap as (\n  select dbname, jobid, percentile_cont(0.5) within group (order by gap_h) as gap_h, count(*) as n\n  from gaps\n  where gap_h is not null\n  group by 1, 2\n), last_run as (\n  select dbname, jobid, max(hour) as last_hour\n  from hours\n  where runs > 0\n  group by 1, 2\n), stopped as (\n  select j.dbname, j.jobid, j.job,\n         greatest(j.last_start, lr.last_hour) as last_run,\n         t.gap_h,\n         extract(epoch from $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour)) / 3600 as idle_h,\n         case when j.last_start < $__timeFrom() then 'Sem execução no período' else 'Atrasado' end as situacao\n  from jobs j\n  left join typical_gap t on t.dbname = j.dbname and t.jobid = j.jobid\n  left join last_run lr on lr.dbname = j.dbname and lr.jobid = j.jobid\n  where j.visto\n    and (j.last_start < $__timeFrom()  -- última execução vem da linha \"atual\" (lida na origem), não do histórico coletado\n         or (t.n >= 2\n             and $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour) > make_interval(secs => (2 * t.gap_h + 2) * 3600)))\n), names as (\n  select dbname, jobid, job from jobs\n)\nselect (select count(*) from jobs where visto) as monitored,\n       (select count(*) from fail where failed > 0) as jobs_failed,\n       (select coalesce(sum(failed), 0) from fail) as failed_runs,\n       (select round(100 * (1 - sum(failed)::numeric / nullif(sum(done), 0)), 2) from fail) as success_pct,\n       (select count(*) from unstable) as jobs_unstable,\n       (select count(*) from stopped) as jobs_stopped",
+                        "editorMode": "code"
+                      }
+                    },
+                    "refId": "A",
+                    "hidden": false
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "12.3.4",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "values": false,
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": "/^failed_runs$/"
+                },
+                "orientation": "auto",
+                "textMode": "value",
+                "wideLayout": true,
+                "colorMode": "background_solid",
+                "graphMode": "none",
+                "justifyMode": "center",
+                "showPercentChange": false
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "decimals": 0,
+                  "unit": "short",
+                  "noValue": "—",
+                  "color": {
+                    "mode": "thresholds"
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": null,
+                        "color": "#2C3235"
+                      },
+                      {
+                        "value": 0,
+                        "color": "#56A64B"
+                      },
+                      {
+                        "value": 1,
+                        "color": "#E02F44"
+                      }
+                    ]
+                  }
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-14": {
+        "kind": "Panel",
+        "spec": {
+          "id": 14,
+          "title": "Taxa de sucesso",
+          "description": "Execuções concluídas com sucesso sobre o total concluído no período.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "grafana-postgresql-datasource",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "pgwatch-metrics"
+                      },
+                      "spec": {
+                        "format": "table",
+                        "rawQuery": true,
+                        "rawSql": "with snap as (\n  select distinct on (dbname, tag_data->>'jobid', tag_data->>'hour')\n         dbname, tag_data->>'jobid' as jobid, tag_data->>'hour' as hour_tag, data, time\n  from cron_job_runs\n  where dbname = any(array[$dbname]::text[])  -- sem cliente na lista não quebra a query\n    and time >= $__timeFrom()::timestamptz - interval '4 hours'\n    and time <= $__timeTo()::timestamptz + interval '10 minutes'  -- folga: o fim do período é calculado antes da query\n  order by dbname, tag_data->>'jobid', tag_data->>'hour', time desc\n), jobs as (\n  select s.dbname, s.jobid,\n         s.data->>'jobname' as job,\n         to_timestamp((s.data->>'last_start_s')::float8) as last_start,\n         s.time >= max(s.time) over (partition by s.dbname) - interval '2 hours' as visto\n  from snap s\n  where s.hour_tag = 'atual'\n), hours as (\n  select s.dbname, s.jobid, s.hour_tag::timestamptz as hour,\n         (s.data->>'runs')::int8 as runs,\n         (s.data->>'failed')::int8 as failed,\n         (s.data->>'done')::int8 as done,\n         (s.data->>'total_s')::float8 as total_s,\n         (s.data->>'max_s')::float8 as max_s,\n         to_timestamp((s.data->>'last_failure_s')::float8) as last_failure,\n         s.data->>'last_error' as last_error\n  from snap s\n  where s.hour_tag <> 'atual'\n    and s.hour_tag::timestamptz >= $__timeFrom()\n    and s.hour_tag::timestamptz <  $__timeTo()\n), fail as (\n  select h.dbname, h.jobid,\n         sum(h.failed) as failed,\n         sum(h.runs) as runs,\n         sum(h.done) as done,\n         count(distinct (h.hour at time zone 'America/Sao_Paulo')::date) filter (where h.failed > 0) as fail_days,\n         max(h.last_failure) as last_failure,\n         (array_agg(h.last_error order by h.last_failure desc nulls last) filter (where h.failed > 0))[1] as last_error\n  from hours h\n  group by 1, 2\n), unstable as (\n  select h.dbname, h.jobid,\n         percentile_cont(0.5) within group (order by h.total_s / h.done) as typical_s,\n         max(h.max_s) as peak_s,\n         (array_agg(h.hour order by h.max_s desc nulls last))[1] as peak_hour,\n         sum(h.done) as runs\n  from hours h\n  where h.done > 0\n  group by 1, 2\n  having count(*) >= 5\n     and max(h.max_s) >= 60\n     and max(h.max_s) >= 3 * percentile_cont(0.5) within group (order by h.total_s / h.done)\n), gaps as (\n  select h.dbname, h.jobid,\n         extract(epoch from h.hour - lag(h.hour) over (partition by h.dbname, h.jobid order by h.hour)) / 3600 as gap_h\n  from hours h\n  where h.runs > 0\n), typical_gap as (\n  select dbname, jobid, percentile_cont(0.5) within group (order by gap_h) as gap_h, count(*) as n\n  from gaps\n  where gap_h is not null\n  group by 1, 2\n), last_run as (\n  select dbname, jobid, max(hour) as last_hour\n  from hours\n  where runs > 0\n  group by 1, 2\n), stopped as (\n  select j.dbname, j.jobid, j.job,\n         greatest(j.last_start, lr.last_hour) as last_run,\n         t.gap_h,\n         extract(epoch from $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour)) / 3600 as idle_h,\n         case when j.last_start < $__timeFrom() then 'Sem execução no período' else 'Atrasado' end as situacao\n  from jobs j\n  left join typical_gap t on t.dbname = j.dbname and t.jobid = j.jobid\n  left join last_run lr on lr.dbname = j.dbname and lr.jobid = j.jobid\n  where j.visto\n    and (j.last_start < $__timeFrom()  -- última execução vem da linha \"atual\" (lida na origem), não do histórico coletado\n         or (t.n >= 2\n             and $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour) > make_interval(secs => (2 * t.gap_h + 2) * 3600)))\n), names as (\n  select dbname, jobid, job from jobs\n)\nselect (select count(*) from jobs where visto) as monitored,\n       (select count(*) from fail where failed > 0) as jobs_failed,\n       (select coalesce(sum(failed), 0) from fail) as failed_runs,\n       (select round(100 * (1 - sum(failed)::numeric / nullif(sum(done), 0)), 2) from fail) as success_pct,\n       (select count(*) from unstable) as jobs_unstable,\n       (select count(*) from stopped) as jobs_stopped",
+                        "editorMode": "code"
+                      }
+                    },
+                    "refId": "A",
+                    "hidden": false
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "12.3.4",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "values": false,
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": "/^success_pct$/"
+                },
+                "orientation": "auto",
+                "textMode": "value",
+                "wideLayout": true,
+                "colorMode": "background_solid",
+                "graphMode": "none",
+                "justifyMode": "center",
+                "showPercentChange": false
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "decimals": 2,
+                  "unit": "percent",
+                  "noValue": "—",
+                  "color": {
+                    "mode": "thresholds"
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": null,
+                        "color": "#2C3235"
+                      },
+                      {
+                        "value": 0,
+                        "color": "#E02F44"
+                      },
+                      {
+                        "value": 95,
+                        "color": "#FF9830"
+                      },
+                      {
+                        "value": 99.5,
+                        "color": "#56A64B"
+                      }
+                    ]
+                  }
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-15": {
+        "kind": "Panel",
+        "spec": {
+          "id": 15,
+          "title": "Duração instável",
+          "description": "Jobs cuja maior duração passou de 3× a típica (e de 60 s).",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "grafana-postgresql-datasource",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "pgwatch-metrics"
+                      },
+                      "spec": {
+                        "format": "table",
+                        "rawQuery": true,
+                        "rawSql": "with snap as (\n  select distinct on (dbname, tag_data->>'jobid', tag_data->>'hour')\n         dbname, tag_data->>'jobid' as jobid, tag_data->>'hour' as hour_tag, data, time\n  from cron_job_runs\n  where dbname = any(array[$dbname]::text[])  -- sem cliente na lista não quebra a query\n    and time >= $__timeFrom()::timestamptz - interval '4 hours'\n    and time <= $__timeTo()::timestamptz + interval '10 minutes'  -- folga: o fim do período é calculado antes da query\n  order by dbname, tag_data->>'jobid', tag_data->>'hour', time desc\n), jobs as (\n  select s.dbname, s.jobid,\n         s.data->>'jobname' as job,\n         to_timestamp((s.data->>'last_start_s')::float8) as last_start,\n         s.time >= max(s.time) over (partition by s.dbname) - interval '2 hours' as visto\n  from snap s\n  where s.hour_tag = 'atual'\n), hours as (\n  select s.dbname, s.jobid, s.hour_tag::timestamptz as hour,\n         (s.data->>'runs')::int8 as runs,\n         (s.data->>'failed')::int8 as failed,\n         (s.data->>'done')::int8 as done,\n         (s.data->>'total_s')::float8 as total_s,\n         (s.data->>'max_s')::float8 as max_s,\n         to_timestamp((s.data->>'last_failure_s')::float8) as last_failure,\n         s.data->>'last_error' as last_error\n  from snap s\n  where s.hour_tag <> 'atual'\n    and s.hour_tag::timestamptz >= $__timeFrom()\n    and s.hour_tag::timestamptz <  $__timeTo()\n), fail as (\n  select h.dbname, h.jobid,\n         sum(h.failed) as failed,\n         sum(h.runs) as runs,\n         sum(h.done) as done,\n         count(distinct (h.hour at time zone 'America/Sao_Paulo')::date) filter (where h.failed > 0) as fail_days,\n         max(h.last_failure) as last_failure,\n         (array_agg(h.last_error order by h.last_failure desc nulls last) filter (where h.failed > 0))[1] as last_error\n  from hours h\n  group by 1, 2\n), unstable as (\n  select h.dbname, h.jobid,\n         percentile_cont(0.5) within group (order by h.total_s / h.done) as typical_s,\n         max(h.max_s) as peak_s,\n         (array_agg(h.hour order by h.max_s desc nulls last))[1] as peak_hour,\n         sum(h.done) as runs\n  from hours h\n  where h.done > 0\n  group by 1, 2\n  having count(*) >= 5\n     and max(h.max_s) >= 60\n     and max(h.max_s) >= 3 * percentile_cont(0.5) within group (order by h.total_s / h.done)\n), gaps as (\n  select h.dbname, h.jobid,\n         extract(epoch from h.hour - lag(h.hour) over (partition by h.dbname, h.jobid order by h.hour)) / 3600 as gap_h\n  from hours h\n  where h.runs > 0\n), typical_gap as (\n  select dbname, jobid, percentile_cont(0.5) within group (order by gap_h) as gap_h, count(*) as n\n  from gaps\n  where gap_h is not null\n  group by 1, 2\n), last_run as (\n  select dbname, jobid, max(hour) as last_hour\n  from hours\n  where runs > 0\n  group by 1, 2\n), stopped as (\n  select j.dbname, j.jobid, j.job,\n         greatest(j.last_start, lr.last_hour) as last_run,\n         t.gap_h,\n         extract(epoch from $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour)) / 3600 as idle_h,\n         case when j.last_start < $__timeFrom() then 'Sem execução no período' else 'Atrasado' end as situacao\n  from jobs j\n  left join typical_gap t on t.dbname = j.dbname and t.jobid = j.jobid\n  left join last_run lr on lr.dbname = j.dbname and lr.jobid = j.jobid\n  where j.visto\n    and (j.last_start < $__timeFrom()  -- última execução vem da linha \"atual\" (lida na origem), não do histórico coletado\n         or (t.n >= 2\n             and $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour) > make_interval(secs => (2 * t.gap_h + 2) * 3600)))\n), names as (\n  select dbname, jobid, job from jobs\n)\nselect (select count(*) from jobs where visto) as monitored,\n       (select count(*) from fail where failed > 0) as jobs_failed,\n       (select coalesce(sum(failed), 0) from fail) as failed_runs,\n       (select round(100 * (1 - sum(failed)::numeric / nullif(sum(done), 0)), 2) from fail) as success_pct,\n       (select count(*) from unstable) as jobs_unstable,\n       (select count(*) from stopped) as jobs_stopped",
+                        "editorMode": "code"
+                      }
+                    },
+                    "refId": "A",
+                    "hidden": false
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "12.3.4",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "values": false,
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": "/^jobs_unstable$/"
+                },
+                "orientation": "auto",
+                "textMode": "value",
+                "wideLayout": true,
+                "colorMode": "background_solid",
+                "graphMode": "none",
+                "justifyMode": "center",
+                "showPercentChange": false
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "decimals": 0,
+                  "unit": "short",
+                  "noValue": "—",
+                  "color": {
+                    "mode": "thresholds"
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": null,
+                        "color": "#2C3235"
+                      },
+                      {
+                        "value": 0,
+                        "color": "#56A64B"
+                      },
+                      {
+                        "value": 1,
+                        "color": "#FF9830"
+                      }
+                    ]
+                  }
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-16": {
+        "kind": "Panel",
+        "spec": {
+          "id": 16,
+          "title": "Jobs parados",
+          "description": "Jobs atrasados ou sem execução no período.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "grafana-postgresql-datasource",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "pgwatch-metrics"
+                      },
+                      "spec": {
+                        "format": "table",
+                        "rawQuery": true,
+                        "rawSql": "with snap as (\n  select distinct on (dbname, tag_data->>'jobid', tag_data->>'hour')\n         dbname, tag_data->>'jobid' as jobid, tag_data->>'hour' as hour_tag, data, time\n  from cron_job_runs\n  where dbname = any(array[$dbname]::text[])  -- sem cliente na lista não quebra a query\n    and time >= $__timeFrom()::timestamptz - interval '4 hours'\n    and time <= $__timeTo()::timestamptz + interval '10 minutes'  -- folga: o fim do período é calculado antes da query\n  order by dbname, tag_data->>'jobid', tag_data->>'hour', time desc\n), jobs as (\n  select s.dbname, s.jobid,\n         s.data->>'jobname' as job,\n         to_timestamp((s.data->>'last_start_s')::float8) as last_start,\n         s.time >= max(s.time) over (partition by s.dbname) - interval '2 hours' as visto\n  from snap s\n  where s.hour_tag = 'atual'\n), hours as (\n  select s.dbname, s.jobid, s.hour_tag::timestamptz as hour,\n         (s.data->>'runs')::int8 as runs,\n         (s.data->>'failed')::int8 as failed,\n         (s.data->>'done')::int8 as done,\n         (s.data->>'total_s')::float8 as total_s,\n         (s.data->>'max_s')::float8 as max_s,\n         to_timestamp((s.data->>'last_failure_s')::float8) as last_failure,\n         s.data->>'last_error' as last_error\n  from snap s\n  where s.hour_tag <> 'atual'\n    and s.hour_tag::timestamptz >= $__timeFrom()\n    and s.hour_tag::timestamptz <  $__timeTo()\n), fail as (\n  select h.dbname, h.jobid,\n         sum(h.failed) as failed,\n         sum(h.runs) as runs,\n         sum(h.done) as done,\n         count(distinct (h.hour at time zone 'America/Sao_Paulo')::date) filter (where h.failed > 0) as fail_days,\n         max(h.last_failure) as last_failure,\n         (array_agg(h.last_error order by h.last_failure desc nulls last) filter (where h.failed > 0))[1] as last_error\n  from hours h\n  group by 1, 2\n), unstable as (\n  select h.dbname, h.jobid,\n         percentile_cont(0.5) within group (order by h.total_s / h.done) as typical_s,\n         max(h.max_s) as peak_s,\n         (array_agg(h.hour order by h.max_s desc nulls last))[1] as peak_hour,\n         sum(h.done) as runs\n  from hours h\n  where h.done > 0\n  group by 1, 2\n  having count(*) >= 5\n     and max(h.max_s) >= 60\n     and max(h.max_s) >= 3 * percentile_cont(0.5) within group (order by h.total_s / h.done)\n), gaps as (\n  select h.dbname, h.jobid,\n         extract(epoch from h.hour - lag(h.hour) over (partition by h.dbname, h.jobid order by h.hour)) / 3600 as gap_h\n  from hours h\n  where h.runs > 0\n), typical_gap as (\n  select dbname, jobid, percentile_cont(0.5) within group (order by gap_h) as gap_h, count(*) as n\n  from gaps\n  where gap_h is not null\n  group by 1, 2\n), last_run as (\n  select dbname, jobid, max(hour) as last_hour\n  from hours\n  where runs > 0\n  group by 1, 2\n), stopped as (\n  select j.dbname, j.jobid, j.job,\n         greatest(j.last_start, lr.last_hour) as last_run,\n         t.gap_h,\n         extract(epoch from $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour)) / 3600 as idle_h,\n         case when j.last_start < $__timeFrom() then 'Sem execução no período' else 'Atrasado' end as situacao\n  from jobs j\n  left join typical_gap t on t.dbname = j.dbname and t.jobid = j.jobid\n  left join last_run lr on lr.dbname = j.dbname and lr.jobid = j.jobid\n  where j.visto\n    and (j.last_start < $__timeFrom()  -- última execução vem da linha \"atual\" (lida na origem), não do histórico coletado\n         or (t.n >= 2\n             and $__timeTo()::timestamptz - greatest(j.last_start, lr.last_hour) > make_interval(secs => (2 * t.gap_h + 2) * 3600)))\n), names as (\n  select dbname, jobid, job from jobs\n)\nselect (select count(*) from jobs where visto) as monitored,\n       (select count(*) from fail where failed > 0) as jobs_failed,\n       (select coalesce(sum(failed), 0) from fail) as failed_runs,\n       (select round(100 * (1 - sum(failed)::numeric / nullif(sum(done), 0)), 2) from fail) as success_pct,\n       (select count(*) from unstable) as jobs_unstable,\n       (select count(*) from stopped) as jobs_stopped",
+                        "editorMode": "code"
+                      }
+                    },
+                    "refId": "A",
+                    "hidden": false
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "12.3.4",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "values": false,
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": "/^jobs_stopped$/"
+                },
+                "orientation": "auto",
+                "textMode": "value",
+                "wideLayout": true,
+                "colorMode": "background_solid",
+                "graphMode": "none",
+                "justifyMode": "center",
+                "showPercentChange": false
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "decimals": 0,
+                  "unit": "short",
+                  "noValue": "—",
+                  "color": {
+                    "mode": "thresholds"
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": null,
+                        "color": "#2C3235"
+                      },
+                      {
+                        "value": 0,
+                        "color": "#56A64B"
+                      },
+                      {
+                        "value": 1,
+                        "color": "#E02F44"
+                      }
+                    ]
+                  }
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      }
+    },
+    "layout": {
+      "kind": "RowsLayout",
+      "spec": {
+        "rows": [
+          {
+            "kind": "RowsLayoutRow",
+            "spec": {
+              "title": "Visão geral",
+              "collapse": false,
+              "layout": {
+                "kind": "GridLayout",
+                "spec": {
+                  "items": [
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "x": 0,
+                        "y": 0,
+                        "width": 4,
+                        "height": 5,
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-11"
+                        }
+                      }
+                    },
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "x": 4,
+                        "y": 0,
+                        "width": 4,
+                        "height": 5,
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-12"
+                        }
+                      }
+                    },
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "x": 8,
+                        "y": 0,
+                        "width": 4,
+                        "height": 5,
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-13"
+                        }
+                      }
+                    },
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "x": 12,
+                        "y": 0,
+                        "width": 4,
+                        "height": 5,
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-14"
+                        }
+                      }
+                    },
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "x": 16,
+                        "y": 0,
+                        "width": 4,
+                        "height": 5,
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-15"
+                        }
+                      }
+                    },
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "x": 20,
+                        "y": 0,
+                        "width": 4,
+                        "height": 5,
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-16"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "kind": "RowsLayoutRow",
+            "spec": {
+              "title": "Falhas recorrentes",
+              "collapse": false,
+              "layout": {
+                "kind": "GridLayout",
+                "spec": {
+                  "items": [
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "x": 0,
+                        "y": 0,
+                        "width": 24,
+                        "height": 8,
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-2"
+                        }
+                      }
+                    },
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "x": 0,
+                        "y": 8,
+                        "width": 24,
+                        "height": 7,
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-3"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "kind": "RowsLayoutRow",
+            "spec": {
+              "title": "Duração instável",
+              "collapse": false,
+              "layout": {
+                "kind": "GridLayout",
+                "spec": {
+                  "items": [
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "x": 0,
+                        "y": 0,
+                        "width": 24,
+                        "height": 7,
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-4"
+                        }
+                      }
+                    },
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "x": 0,
+                        "y": 7,
+                        "width": 24,
+                        "height": 7,
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-5"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "kind": "RowsLayoutRow",
+            "spec": {
+              "title": "Jobs parados",
+              "collapse": false,
+              "layout": {
+                "kind": "GridLayout",
+                "spec": {
+                  "items": [
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "x": 0,
+                        "y": 0,
+                        "width": 24,
+                        "height": 8,
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-6"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "kind": "RowsLayoutRow",
+            "spec": {
+              "title": "Como ler",
+              "collapse": true,
+              "layout": {
+                "kind": "GridLayout",
+                "spec": {
+                  "items": [
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "x": 0,
+                        "y": 0,
+                        "width": 24,
+                        "height": 8,
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-7"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

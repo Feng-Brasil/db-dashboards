@@ -15,7 +15,7 @@ Responsável: Lucas Fiorelli. Os comandos abaixo rodam na raiz do repositório.
 | `pgwatch` | `cybertecpostgresql/pgwatch:6.0.0` | `8080` | Coletor: lê os bancos monitorados e grava no `pgwatch_metrics`. UI web para cadastrar fontes |
 | `pgwatch-init` | `postgres:17` (só o `psql`) | — | Roda uma vez a cada `up` os arquivos de `pgwatch/`: cadastra as métricas `db_stats_aurora` e `index_usage` e ajusta os presets `aurora` e `rds` |
 
-Os 19 dashboards ficam em `dashboards/`, e o datasource `pgwatch-metrics` (role só leitura
+Os 20 dashboards ficam em `dashboards/`, e o datasource `pgwatch-metrics` (role só leitura
 `grafana_ro`) em `grafana/provisioning/datasources/monitoring.yml`, na raiz.
 
 Na primeira subida, o Postgres cria os bancos, as roles `pgwatch` e `grafana_ro`, o schema `feng` e o
@@ -106,6 +106,30 @@ gravado. As cores dos clientes, o critério e o piso ficam no gerador:
 
 ```bash
 python3 modules/monitoring/tools/build_table_growth_dash.py modules/monitoring/dashboards/
+```
+
+## Falhas e jobs instáveis
+
+O dashboard `9. Falhas e jobs instáveis` mostra os jobs do `pg_cron` de todos os clientes que falharam, que
+demoraram muito mais que o normal ou que pararam de rodar. Os dados vêm da métrica `cron_job_runs`
+(`pgwatch/cron_job_runs.sql`, a cada 1 h nos presets `aurora` e `rds`).
+
+O `pg_cron` roda num database separado; cada cliente tem um ETL que copia o `cron.job_run_details` para
+`public.cron_job_run_details` no banco do cliente, e a métrica lê essa cópia. A role `pgwatch` precisa de
+leitura nela, uma vez por cliente (`tools/grant-cron-monitor.sql`):
+
+```sql
+GRANT SELECT ON public.cron_job_run_details TO pgwatch;
+```
+
+Cliente sem a tabela ou sem o GRANT não aparece no dashboard (a coleta registra erro no log do pgwatch).
+A cópia não tem o `cron.job`: o job é identificado pelo procedimento que o comando chama (o comando inteiro
+não é guardado, porque pode ter credenciais) e um job desativado de propósito aparece como parado.
+
+O JSON é gerado por `tools/build_jobs_dash.py` (critérios e cores dos clientes ficam lá):
+
+```bash
+python3 modules/monitoring/tools/build_jobs_dash.py modules/monitoring/dashboards/
 ```
 
 ## Manutenção
